@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Caesar2-*.dmg",
+        "sourcePortStub": "caesar2-port",
+        "buildType": 1
+    }
+]

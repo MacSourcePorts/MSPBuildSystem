@@ -1,0 +1,122 @@
+diff --git a/src/platform/sdl3/c2_sdl_main.c b/src/platform/sdl3/c2_sdl_main.c
+index aa9dc17..c604fbb 100644
+--- a/src/platform/sdl3/c2_sdl_main.c
++++ b/src/platform/sdl3/c2_sdl_main.c
+@@ -774,6 +774,18 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
+         asset_root = c2_app.asset_source;
+         saved_source = 1;
+     }
++#endif
++#if defined(__APPLE__) && !PORT_PLATFORM_WASM
++    /* MacSourcePorts: with no source given or remembered, and none in the
++     * working directory, use the game data in
++     * ~/Library/Application Support/Caesar2. The launcher remembers it once
++     * played, like a source picked there. */
++    if (!explicit_source && !saved_source &&
++        !c2_setup_source_looks_valid(asset_root) &&
++        c2_setup_msp_find_source(c2_app.asset_source, sizeof(c2_app.asset_source))) {
++        asset_root = c2_app.asset_source;
++        explicit_source = 1;
++    }
+ #endif
+     if (asset_root != c2_app.asset_source) {
+         snprintf(c2_app.asset_source, sizeof(c2_app.asset_source), "%s", asset_root);
+diff --git a/src/platform/sdl3/c2_setup_ui.c b/src/platform/sdl3/c2_setup_ui.c
+index f2bb1ef..ca6804c 100644
+--- a/src/platform/sdl3/c2_setup_ui.c
++++ b/src/platform/sdl3/c2_setup_ui.c
+@@ -228,6 +228,42 @@ int c2_setup_source_looks_valid(const char *path)
+     return c2_import_classify(path, &kind, root, sizeof(root), NULL, 0);
+ }
+ 
++#ifdef __APPLE__
++int c2_setup_msp_data_folder(char *out, size_t capacity)
++{
++    const char *home = SDL_GetUserFolder(SDL_FOLDER_HOME);
++    size_t n;
++    if (home == NULL || home[0] == '\0') return 0;
++    n = strlen(home);
++    return snprintf(out, capacity, "%s%sLibrary/Application Support/Caesar2",
++                    home, home[n - 1] == '/' ? "" : "/") < (int)capacity;
++}
++
++int c2_setup_msp_find_source(char *out, size_t capacity)
++{
++    char folder[UI_PATH_CAPACITY];
++    char path[UI_PATH_CAPACITY];
++    char **entries;
++    int count = 0;
++    int i;
++    int found = 0;
++    if (!c2_setup_msp_data_folder(folder, sizeof(folder))) return 0;
++    if (c2_setup_source_looks_valid(folder)) {
++        return snprintf(out, capacity, "%s", folder) < (int)capacity;
++    }
++    entries = SDL_GlobDirectory(folder, NULL, 0, &count);
++    if (entries == NULL) return 0;
++    for (i = 0; i < count && !found; i++) {
++        if (entries[i][0] == '.') continue;
++        if (snprintf(path, sizeof(path), "%s/%s", folder, entries[i]) >= (int)sizeof(path)) continue;
++        if (c2_setup_source_looks_valid(path) &&
++            snprintf(out, capacity, "%s", path) < (int)capacity) found = 1;
++    }
++    SDL_free(entries);
++    return found;
++}
++#endif
++
+ /* ------------------------------------------------------------------ */
+ /* Text rendering                                                      */
+ 
+@@ -900,8 +936,20 @@ static void open_dialog(void)
+     SDL_UnlockMutex(ui.mutex);
+     ui.state = SETUP_DIALOG;
+     set_status("", &COLOR_MUTED);
+-    SDL_ShowOpenFileDialog(dialog_closed, NULL, ui.window, filters, 2, NULL,
+-                           false);
++    {
++        const char *location = NULL;
++#ifdef __APPLE__
++        /* MacSourcePorts: start in the Application Support folder when it exists. */
++        char folder[UI_PATH_CAPACITY];
++        SDL_PathInfo info;
++        if (c2_setup_msp_data_folder(folder, sizeof(folder)) &&
++            SDL_GetPathInfo(folder, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
++            location = folder;
++        }
++#endif
++        SDL_ShowOpenFileDialog(dialog_closed, NULL, ui.window, filters, 2, location,
++                               false);
++    }
+ }
+ 
+ /* A picked/dropped path becomes the source; installation files collapse
+@@ -1262,6 +1310,10 @@ static void render(void)
+                   "None selected. Choose below, or drop it on this window:");
+         draw_text(UI_MARGIN, UI_DATA_TOP + UI_LINE, 1, &COLOR_MUTED,
+                   "installed folder, ISO/BIN image, ZIP or .c2assets pack.");
++#ifdef __APPLE__
++        draw_text(UI_MARGIN, UI_DATA_TOP + 2 * UI_LINE, 1, &COLOR_MUTED,
++                  "Or put it in ~/Library/Application Support/Caesar2");
++#endif
+     }
+     if (ui.status[0]) {
+         /* The status may end in a path (a crash report): keep its tail. */
+diff --git a/src/platform/sdl3/c2_setup_ui.h b/src/platform/sdl3/c2_setup_ui.h
+index 79d1d7c..8dbc5fb 100644
+--- a/src/platform/sdl3/c2_setup_ui.h
++++ b/src/platform/sdl3/c2_setup_ui.h
+@@ -48,4 +48,13 @@ void c2_setup_close(void);
+  * layouts; file and device sources only need to exist. */
+ int c2_setup_source_looks_valid(const char *path);
+ 
++#ifdef __APPLE__
++/* MacSourcePorts: ~/Library/Application Support/Caesar2, where the game data
++ * is looked for when no source is given or remembered. */
++int c2_setup_msp_data_folder(char *out, size_t capacity);
++/* The folder itself when it holds an installation (GOG's included), else
++ * the first disc image, ZIP, pack or installation folder inside it. */
++int c2_setup_msp_find_source(char *out, size_t capacity);
++#endif
++
+ #endif
