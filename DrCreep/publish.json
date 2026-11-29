@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "DrCreep-*.dmg",
+        "sourcePortStub": "drcreep",
+        "buildType": 1
+    }
+]

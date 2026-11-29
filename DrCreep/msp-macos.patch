@@ -1,0 +1,461 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..433f6b3
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,21 @@
++# MacSourcePorts: a CMake build for macOS (upstream has a Makefile and
++# Visual Studio / Xcode 4 projects).
++cmake_minimum_required(VERSION 3.16)
++project(DrCreep CXX)
++
++find_package(SDL2 REQUIRED)
++
++file(GLOB CREEP_SOURCES
++	src/*.cpp
++	src/castle/*.cpp
++	src/castle/objects/*.cpp
++	src/graphics/*.cpp
++	src/sound/*.cpp
++	src/vic-ii/*.cpp
++	src/resid-0.16/*.cpp)
++
++add_executable(DrCreep ${CREEP_SOURCES})
++target_include_directories(DrCreep PRIVATE src)
++target_compile_definitions(DrCreep PRIVATE _MACOSX)
++target_compile_options(DrCreep PRIVATE -Wno-deprecated-declarations -Wno-writable-strings -Wno-c++11-narrowing)
++target_link_libraries(DrCreep PRIVATE SDL2::SDL2)
+diff --git a/src/castleManager.cpp b/src/castleManager.cpp
+index d819c0a..f045038 100644
+--- a/src/castleManager.cpp
++++ b/src/castleManager.cpp
+@@ -96,6 +96,14 @@ void cCastleManager::castlesFind() {
+ 	localLoadCastles();
+ 
+ 	// Ensure atleast one disk was found
++#ifdef __APPLE__
++	// MacSourcePorts: or the Steam release's loose game files
++	size_t size = 0;
++	if( mDisks.size() == 0 && fileLoad( "OBJECT", size ) == 0 ) {
++		local_ErrorShow( "No game data was found.\n\nPut a Commodore 64 disk image (.d64) of \"The Castles of Dr. Creep\" in:\n\n~/Library/Application Support/DrCreep\n\nor install the game from Steam." );
++		exit(1);
++	}
++#else
+ 	if( mDisks.size() == 0 ) {
+ 		cout << "No Commodore 64 Disk Images found in data directory\nPress Enter to exit";
+ 		string a;
+@@ -103,6 +111,7 @@ void cCastleManager::castlesFind() {
+ 
+ 		exit(1);
+ 	}
++#endif
+ 
+ }
+ 
+@@ -274,7 +283,7 @@ void cCastleManager::localLoadCastles() {
+ 
+ 		if(!file) {
+ 			size_t size = 0;
+-			byte *buffer = local_FileRead( (*fileIT) , "castles", size, false );
++			byte *buffer = local_FileRead( (*fileIT) , "castle", size, false );
+ 			if(buffer)
+ 				mFiles.push_back( file = new sFileLocal( (*fileIT), buffer, size ));
+ 			else
+@@ -291,7 +300,31 @@ void cCastleManager::localLoadCastles() {
+ 
+ 		mCastles.push_back( local );
+ 	}
+-	
++
++#ifdef __APPLE__
++	// MacSourcePorts: the Steam release's castles (data/castles/Z*)
++	files = local_SteamList( "castles", "Z" );
++	for( fileIT = files.begin(); fileIT != files.end(); ++fileIT ) {
++		size_t size = 0;
++		byte *buffer = local_SteamRead( "castles", (*fileIT), size );
++		if( !buffer || size < 2 ) {
++			delete[] buffer;
++			continue;
++		}
++
++		sFileLocal *file = new sFileLocal( (*fileIT), buffer, size );
++		cCastleInfoLocal *local = new cCastleInfoLocal( this, file );
++
++		if( castleInfoGet( local->nameGet() ) ) {
++			delete local;
++			delete file;
++			continue;
++		}
++
++		mFiles.push_back( file );
++		mCastles.push_back( local );
++	}
++#endif
+ }
+ 
+ sFileLocal *cCastleManager::fileFind( string pFilename ) {
+@@ -478,6 +511,14 @@ bool cCastleManager::scoresSave( string pCastleName, size_t pSaveSize, byte *pDa
+ vector<string> cCastleManager::musicGet() {
+ 	vector<string>		musicFiles = filesFind("MUSIC*");
+ 
++#ifdef __APPLE__
++	// MacSourcePorts: the Steam release's music (data/music/MUSIC*)
++	vector<string> steamMusic = local_SteamList( "music", "MUSIC" );
++	for( size_t i = 0; i < steamMusic.size(); ++i )
++		if( find( musicFiles.begin(), musicFiles.end(), steamMusic[i] ) == musicFiles.end() )
++			musicFiles.push_back( steamMusic[i] );
++#endif
++
+ 	return musicFiles;
+ }
+ 
+@@ -505,6 +546,7 @@ byte *cCastleManager::fileLoad( string pFilename, size_t &pBufferSize ) {
+ 	size_t size;
+ 	
+ 	// Attempt to load from a D64
++	pBufferSize = 0;
+ 	buffer = diskLoadFile( pFilename, pBufferSize );
+ 
+ 	// Load from local if that fails
+diff --git a/src/castleManager.h b/src/castleManager.h
+index 1484fdb..9ed4f0a 100644
+--- a/src/castleManager.h
++++ b/src/castleManager.h
+@@ -40,7 +40,7 @@ struct sFileLocal {
+ 	}
+ 
+ 	~sFileLocal() {
+-		delete mBuffer;
++		delete[] mBuffer;
+ 	}
+ };
+ 
+@@ -62,6 +62,10 @@ public:
+ 		mName[0] = toupper( mName[0] );
+ 	}
+ 
++	// MacSourcePorts: castles are deleted through this base class, which
++	// without a virtual destructor is undefined (clang traps on quit)
++	virtual			 ~cCastleInfo() {}
++
+ 	string			  nameGet() { return mName; }
+ 	size_t			  bufferSizeGet() { return mBufferSize; }
+ 	virtual byte	 *bufferGet() = 0;
+diff --git a/src/debug.cpp b/src/debug.cpp
+index 61ebb39..fe20904 100644
+--- a/src/debug.cpp
++++ b/src/debug.cpp
+@@ -52,6 +52,12 @@ void cDebug::consoleHide() {
+ void cDebug::error( string pMessage ) {
+ 	string str;
+ 
++#ifdef __APPLE__
++	// MacSourcePorts: there's no console to read from in an app
++	local_ErrorShow( pMessage );
++	exit(1);
++#endif
++
+     consoleOpen();
+ 	cout << pMessage << endl;
+ 	cout << "Press Enter to continue" << endl;
+diff --git a/src/graphics/screenSurface.cpp b/src/graphics/screenSurface.cpp
+index 73d810e..10bbd87 100644
+--- a/src/graphics/screenSurface.cpp
++++ b/src/graphics/screenSurface.cpp
+@@ -72,7 +72,15 @@ cScreenSurface::cScreenSurface( int pWidth, int pHeight ) {
+ 
+ cScreenSurface::cScreenSurface(const std::string& pFile) {
+ 
++#ifdef __APPLE__
++	// MacSourcePorts: the images are in the app's Resources
++	extern string gResourcePath;
++	mSDLSurface = SDL_LoadBMP((gResourcePath + pFile).c_str());
++	if (!mSDLSurface)
++		mSDLSurface = SDL_CreateRGBSurface(0, 366, 272, 32, 0, 0, 0, 0);
++#else
+ 	mSDLSurface = SDL_LoadBMP(pFile.c_str());
++#endif
+ 	mTexture = SDL_CreateTextureFromSurface(g_Window.GetRenderer(), mSDLSurface);
+ 
+ 	mWidth = mSDLSurface->w;
+diff --git a/src/playerInput.cpp b/src/playerInput.cpp
+index b60768a..6e4c2cf 100644
+--- a/src/playerInput.cpp
++++ b/src/playerInput.cpp
+@@ -374,10 +374,10 @@ void cPlayerInput::KeyboardInputSet1( sPlayerInput *pInput ) {
+         pressed = true;
+ 
+ 	switch( mEvent.mButton ) {
+-#ifndef _MACOSX
+ 		case SDL_SCANCODE_LCTRL:
+ 		case SDL_SCANCODE_RCTRL:
+-#else
++#ifdef _MACOSX
++        // MacSourcePorts: Control as the controls screen shows, or Space
+         case SDL_SCANCODE_SPACE:
+ #endif
+                 pInput->mButton = pressed;
+diff --git a/src/stdafx.cpp b/src/stdafx.cpp
+index bdaab77..f97eeea 100644
+--- a/src/stdafx.cpp
++++ b/src/stdafx.cpp
+@@ -29,15 +29,93 @@
+ 
+ const char   *VERSION = "v1.3";
+ 
+-const char	 *gDataPath = "data/";
+-const char	 *gSavePath = "data/save/";
++string		 gDataPath = "data/";
++string		 gSavePath = "data/save/";
++#ifdef __APPLE__
++string		 gUserPath = "data/";		// MacSourcePorts: own castles and castle disks
++string		 gSteamPath;				// MacSourcePorts: the Steam release's data folder
++string		 gResourcePath;				// MacSourcePorts: the app's Resources (CHAR.ROM)
++
++#include <sys/stat.h>
++
++static bool msp_IsDir( const string &pPath ) {
++	struct stat st;
++	return stat( pPath.c_str(), &st ) == 0 && S_ISDIR( st.st_mode );
++}
++
++static bool msp_IsFile( const string &pPath ) {
++	struct stat st;
++	return stat( pPath.c_str(), &st ) == 0 && S_ISREG( st.st_mode );
++}
++
++// The Steam release (app 517930) keeps the game as loose files in
++// steamapps/common/The Castles of Dr. Creep/data, in the default Steam
++// library or any other one listed in libraryfolders.vdf.
++static string msp_FindSteam( const string &pHome ) {
++	const string game = "/steamapps/common/The Castles of Dr. Creep/data/";
++	const string steam = pHome + "/Library/Application Support/Steam";
++	vector<string> libraries;
++	libraries.push_back( steam );
++
++	ifstream vdf( (steam + "/steamapps/libraryfolders.vdf").c_str() );
++	string line;
++	while( getline( vdf, line ) ) {
++		size_t key = line.find( "\"path\"" );
++		if( key == string::npos )
++			continue;
++		size_t start = line.find( '"', key + 6 );
++		size_t end = start == string::npos ? string::npos : line.find( '"', start + 1 );
++		if( end == string::npos )
++			continue;
++		libraries.push_back( line.substr( start + 1, end - start - 1 ) );
++	}
++
++	for( size_t i = 0; i < libraries.size(); ++i ) {
++		string data = libraries[i] + game;
++		if( msp_IsFile( data + "OBJECT" ) )
++			return data;
++	}
++	return "";
++}
++
++// MacSourcePorts: everything lives in ~/Library/Application Support/DrCreep:
++// D64 disk images of the game go there, saved games and high scores go in
++// its save folder, castle disks made by the builder in castles, and loose
++// castle files in castle. If the Steam release is installed its game data
++// is used too, so no D64 is needed.
++static void msp_PathsSetup() {
++	const char *home = getenv( "HOME" );
++	if( !home || !*home )
++		return;
++
++	string user = string( home ) + "/Library/Application Support/DrCreep/";
++	bool created = !msp_IsDir( user );
++	mkdir( user.c_str(), 0755 );
++	mkdir( ( user + "save" ).c_str(), 0755 );
++	mkdir( ( user + "castles" ).c_str(), 0755 );
++	mkdir( ( user + "castle" ).c_str(), 0755 );
++	if( created )
++		ofstream( ( user + "place_dr_creep_disk_images_here" ).c_str() );
++
++	gDataPath = user;
++	gUserPath = user;
++	gSavePath = user + "save/";
++	gSteamPath = msp_FindSteam( home );
++
++	char *base = SDL_GetBasePath();
++	if( base ) {
++		gResourcePath = base;
++		SDL_free( base );
++	}
++}
++#endif
+ 
+-#ifdef _MACOSX
+-int SDL_main( int argc, char *argv[]) {
+-#else
+ int	main( int argc, char *argv[] ) {
++
++#ifdef __APPLE__
++	msp_PathsSetup();
+ #endif
+-    
++
+ #ifdef WIN32
+ 	SetConsoleTitle( L"The Castles of Dr.Creep" );
+ 	SetConsoleCtrlHandler( (PHANDLER_ROUTINE) CtrlHandler, TRUE );
+@@ -67,6 +145,14 @@ string local_PathGenerate( string pFile, string pPath, bool pDataSave ) {
+ 	else
+ 		filePathFinal << gSavePath;
+ 
++#ifdef __APPLE__
++	// The builder's castle disks and own castles are the player's
++	if( !pDataSave && ( pPath == "castles" || pPath == "castle" ) ) {
++		filePathFinal.str( "" );
++		filePathFinal << gUserPath;
++	}
++#endif
++
+ 	if( pPath.size() )
+ 		filePathFinal << pPath << "/";
+ 
+@@ -75,6 +161,63 @@ string local_PathGenerate( string pFile, string pPath, bool pDataSave ) {
+ 	return filePathFinal.str();
+ }
+ 
++#ifdef __APPLE__
++// Game files not in Application Support: the Steam release's (music in its
++// own folder), then the app's Resources (CHAR.ROM)
++static vector<string> msp_ReadPaths( string pFile, string pPath, bool pDataSave ) {
++	vector<string> paths;
++	paths.push_back( local_PathGenerate( pFile, pPath, pDataSave ) );
++	if( !pDataSave && pPath.empty() ) {
++		if( gSteamPath.size() ) {
++			paths.push_back( gSteamPath + pFile );
++			paths.push_back( gSteamPath + "music/" + pFile );
++		}
++		if( gResourcePath.size() )
++			paths.push_back( gResourcePath + pFile );
++	}
++	return paths;
++}
++
++byte *local_FileReadFull( string pFullPath, size_t &pFileSize );
++
++byte *local_FileRead( string pFile, string pPath, size_t	&pFileSize, bool pDataSave ) {
++	vector<string> paths = msp_ReadPaths( pFile, pPath, pDataSave );
++	for( size_t i = 0; i < paths.size(); ++i ) {
++		byte *buffer = local_FileReadFull( paths[i], pFileSize );
++		if( buffer )
++			return buffer;
++	}
++	return 0;
++}
++
++vector<string> directoryListFull( string pDir, string pExtension );
++
++vector<string> local_SteamList( string pPath, string pPrefix ) {
++	vector<string> results;
++	if( gSteamPath.empty() )
++		return results;
++
++	vector<string> files = directoryListFull( gSteamPath + pPath, pPrefix );
++	for( size_t i = 0; i < files.size(); ++i ) {
++		string name = files[i];
++		transform( name.begin(), name.end(), name.begin(), ::toupper );
++		if( name.compare( 0, pPrefix.size(), pPrefix ) == 0 )
++			results.push_back( files[i] );
++	}
++	return results;
++}
++
++byte *local_SteamRead( string pPath, string pFile, size_t &pFileSize ) {
++	if( gSteamPath.empty() )
++		return 0;
++	return local_FileReadFull( gSteamPath + pPath + "/" + pFile, pFileSize );
++}
++
++void local_ErrorShow( string pMessage ) {
++	SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "The Castles of Dr. Creep", pMessage.c_str(), 0 );
++}
++#endif
++
+ bool local_FileCreate( string pFile, string pPath, bool pDataSave ) {
+ 	ofstream		*fileStream;
+ 
+@@ -107,10 +250,16 @@ bool local_FileSave( string pFile, string pPath, bool pDataSave, byte *pBuffer,
+ 	return true;
+ }
+ 
++#ifdef __APPLE__
++byte *local_FileReadFull( string finalPath, size_t &pFileSize ) {
++	ifstream		*fileStream;
++	byte			*fileBuffer = 0;
++#else
+ byte *local_FileRead( string pFile, string pPath, size_t	&pFileSize, bool pDataSave ) {
+ 	ifstream		*fileStream;
+ 	byte			*fileBuffer = 0;
+ 	string finalPath = local_PathGenerate( pFile, pPath, pDataSave );
++#endif
+ 
+ 	// Attempt to open the file
+ 	fileStream = new ifstream ( finalPath.c_str(), ios::binary );
+@@ -251,6 +400,38 @@ int file_select(const struct dirent *entry) {
+ 	return true;
+ }
+ 
++#ifdef __APPLE__
++vector<string> directoryListFull( string pDir, string pExtension ) {
++	struct dirent		**directFiles;
++	vector<string>		  results;
++
++	findType = pExtension;
++	transform( findType.begin(), findType.end(), findType.begin(), ::toupper);
++
++	int count = scandir( pDir.c_str(), &directFiles, file_select, alphasort );
++
++	for( int i = 0; i < count; ++i ) {
++		results.push_back( string( directFiles[i]->d_name ) );
++		free( directFiles[i] );
++	}
++	if( count >= 0 )
++		free( directFiles );
++
++	return results;
++}
++
++vector<string> directoryList(string pPath, string pExtension, bool pDataSave) {
++	string dir;
++	if( pDataSave )
++		dir = gSavePath + pPath;
++	else if( pPath == "castles" || pPath == "castle" )
++		dir = gUserPath + pPath;
++	else
++		dir = gDataPath + pPath;
++
++	return directoryListFull( dir, pExtension );
++}
++#else
+ vector<string> directoryList(string pPath, string pExtension, bool pDataSave) {
+ 	struct dirent		**directFiles;
+ 	vector<string>		  results;
+@@ -288,5 +469,6 @@ vector<string> directoryList(string pPath, string pExtension, bool pDataSave) {
+ 	
+ 	return results;
+ }
++#endif
+ 
+ #endif
+diff --git a/src/stdafx.h b/src/stdafx.h
+index 0deb3cb..616b9c0 100644
+--- a/src/stdafx.h
++++ b/src/stdafx.h
+@@ -121,6 +121,13 @@ byte			*local_FileRead( string pFile, string pPath, size_t	&pFileSize, bool pDat
+ bool			 local_FileCreate( string pFile, string pPath, bool pDataSave );
+ bool			 local_FileSave( string pFile, string pPath, bool pDataSave, byte *pBuffer, size_t pBufferSize );
+ 
++#ifdef __APPLE__
++// MacSourcePorts: the Steam release's loose game files, and error dialogs
++vector<string>	 local_SteamList( string pPath, string pPrefix );
++byte			*local_SteamRead( string pPath, string pFile, size_t &pFileSize );
++void			 local_ErrorShow( string pMessage );
++#endif
++
+ #define g_Window cWindow::GetSingleton()
+ #define g_Creep cCreep::GetSingleton()
+ #define g_Steam cSteam::GetSingleton()
