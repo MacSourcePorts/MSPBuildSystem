@@ -123,6 +123,7 @@
 ./sqlite.sh
 ./srt.sh
 ./vorbis.sh
+./sfml.sh
 ./xau.sh
 ./xdmcp.sh
 ./xmp.sh

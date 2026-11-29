@@ -133,6 +133,7 @@ export SDL3_MIXER_URL="https://github.com/libsdl-org/SDL_mixer/releases/download
 export SDL3_TTF_URL="https://github.com/libsdl-org/SDL_ttf/releases/download/release-3.2.2/SDL3_ttf-3.2.2.tar.gz"
 export SDL3_URL="https://github.com/libsdl-org/SDL/releases/download/release-3.4.4/SDL3-3.4.4.tar.gz"
 export SDL_GFX_URL="https://www.ferzkopp.net/Software/SDL_gfx-2.0/SDL_gfx-2.0.27.tar.gz"
+export SFML2_URL="https://github.com/SFML/SFML/archive/refs/tags/2.6.2.tar.gz"
 export SHAREDMIMEINFO_URL="https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/2.4/shared-mime-info-2.4.tar.bz2"
 export SNAPPY_URL="https://github.com/google/snappy/archive/refs/tags/1.2.2.tar.gz"
 export SNDFILE_URL="https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz"

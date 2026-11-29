@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "TreadMarks-*.dmg",
+        "sourcePortStub": "treadmarks",
+        "buildType": 1
+    }
+]

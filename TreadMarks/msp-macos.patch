@@ -1,0 +1,503 @@
+diff --git a/src/game/BanList.cpp b/src/game/BanList.cpp
+index ec8adf6..3498756 100644
+--- a/src/game/BanList.cpp
++++ b/src/game/BanList.cpp
+@@ -16,7 +16,7 @@
+ #include <stdio.h>
+ 
+ #include "BanList.h"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/CMakeLists.txt b/src/game/CMakeLists.txt
+index b46295a..09d126d 100644
+--- a/src/game/CMakeLists.txt
++++ b/src/game/CMakeLists.txt
+@@ -135,6 +135,8 @@ ENDIF()
+ 
+ IF(WIN32)
+   TARGET_LINK_LIBRARIES(TM winmm.lib ws2_32.lib version.lib)
++ELSEIF(APPLE)
++  TARGET_LINK_LIBRARIES(TM "-framework CoreGraphics" "-framework CoreFoundation")
+ ELSE()
+   TARGET_LINK_LIBRARIES(TM stdc++fs rt)
+ ENDIF()
+diff --git a/src/game/CfgParse.cpp b/src/game/CfgParse.cpp
+index 909ef10..4bd0e8e 100644
+--- a/src/game/CfgParse.cpp
++++ b/src/game/CfgParse.cpp
+@@ -23,7 +23,7 @@
+ 
+ #include "CfgParse.h"
+ #include "Crypt.h"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/FileManager.cpp b/src/game/FileManager.cpp
+index b57584c..a0ad6bc 100644
+--- a/src/game/FileManager.cpp
++++ b/src/game/FileManager.cpp
+@@ -23,7 +23,7 @@
+ #include <cstring>
+ #include <algorithm>
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+@@ -86,7 +86,7 @@ FILE *FileManager::Open(const char *name){	//The returned pointer is for conveni
+ 	Close();
+ 	CStrList *cl = &SearchDirHead;
+ 	if(name && strlen(name) > 0){
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ 		while((cl != NULL) && (cl->Data != NULL) && (NULL == (f = ::ci_fopen(*cl->Data + name, "rb"))))
+ #else
+ 		while((cl != NULL) && (cl->Data != NULL) && (NULL == (f = ::fopen(*cl->Data + name, "rb"))))
+diff --git a/src/game/Find.cpp b/src/game/Find.cpp
+index 7d3bbed..87abef9 100644
+--- a/src/game/Find.cpp
++++ b/src/game/Find.cpp
+@@ -20,15 +20,23 @@
+ 
+ #include <cstring>
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+ #endif
++#ifdef __APPLE__
++#include <filesystem>
++#else
+ #include <experimental/filesystem>
++#endif
+ #include <regex>
+ using namespace std;
++#ifdef __APPLE__
++using namespace std::filesystem;
++#else
+ using namespace std::experimental::filesystem;
++#endif
+ 
+ Find::Find(){
+ 	Clear();
+diff --git a/src/game/GenericBuffer.cpp b/src/game/GenericBuffer.cpp
+index 2a3e924..f028f22 100644
+--- a/src/game/GenericBuffer.cpp
++++ b/src/game/GenericBuffer.cpp
+@@ -22,7 +22,11 @@
+ #include <SFML/Graphics.hpp>
+ #include <GL/glew.h>
+ 
+-#ifdef __linux__
++#ifdef __APPLE__
++#include <CoreGraphics/CoreGraphics.h>
++#endif
++
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+@@ -75,6 +79,11 @@ void GenericBuffer::CreateBuffer(int w, int h, bool fullscreen, const char *Name
+ 		window.create(mode, Name, fullscreen ? sf::Style::Fullscreen : sf::Style::Default, GLContextSingleton::Get().GetContext());
+ 		bFocused = true;
+ 		window.setActive();
++#ifdef __APPLE__
++		// MSP: the first glewInit() ran before there was a GL context, so it
++		// found no extensions or entry points. Do it again now that there is one.
++		glewInit();
++#endif
+ 
+ 		sf::Image image;
+ 		image.loadFromFile(CI_FixName(sIcon));
+@@ -212,7 +221,26 @@ void GenericBuffer::CaptureMouse()
+ {
+ 	if(bFocused)
+ 	{
++#ifdef __APPLE__
++		// MSP: SFML moves the mouse on macOS by posting an event, which needs
++		// Accessibility permission. Warping the cursor doesn't. The offset
++		// between the global and window-relative mouse positions locates the
++		// window on screen (both in points, as SFML doesn't use Retina here).
++		CGEventRef ev = CGEventCreate(NULL);
++		if(ev)
++		{
++			CGPoint global = CGEventGetLocation(ev);
++			CFRelease(ev);
++			sf::Vector2i local = sf::Mouse::getPosition(window);
++			CGPoint target = CGPointMake(global.x - local.x + m_w / 2, global.y - local.y + m_h / 2);
++			CGWarpMouseCursorPosition(target);
++			// re-associating right away skips the quarter second of ignored
++			// mouse input that follows a warp
++			CGAssociateMouseAndMouseCursorPosition(true);
++		}
++#else
+ 		sf::Mouse::setPosition(sf::Vector2i(m_w/2, m_h/2), window);
++#endif
+ 		// TODO: Use system calls to confine the mouse the the window to avoid accidentally clicking outside.
+ 	}
+ }
+diff --git a/src/game/IFF.cpp b/src/game/IFF.cpp
+index add71a4..382c91c 100644
+--- a/src/game/IFF.cpp
++++ b/src/game/IFF.cpp
+@@ -37,7 +37,7 @@
+ #include <netdb.h>
+ #endif
+ #include "IFF.h"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+@@ -303,7 +303,7 @@ int IFF::EndChunk(){	//Writes length of chunk to file.  NEEDED!
+ 	return 0;
+ }
+ int IFF::WriteFloat(float v){
+-	uint32_t TempL = *((ulong*)(&v));
++	uint32_t TempL = *((uint32_t*)(&v));
+ 	return WriteLong(TempL);
+ }
+ int IFF::WriteLong(uint32_t v){
+diff --git a/src/game/Image.cpp b/src/game/Image.cpp
+index ff217ae..4212110 100644
+--- a/src/game/Image.cpp
++++ b/src/game/Image.cpp
+@@ -26,7 +26,7 @@
+ #include "Basis.h"
+ #include <cmath>
+ #include <cstdint>
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/Image.h b/src/game/Image.h
+index fc58271..2e5598a 100644
+--- a/src/game/Image.h
++++ b/src/game/Image.h
+@@ -47,7 +47,7 @@
+ #include "Quantizer.h"
+ #include "CStr.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #endif
+ 
+@@ -250,7 +250,7 @@ public:
+ 	bool SaveBMP(FILE *f, bool noflip = false){ return ::SaveBMP(f, this, ppe, noflip); };
+ 	bool LoadBMP8(const char *bmp){	//Forces the loaded bitmap down to 8 bit, if true color.
+ 		FILE *f;
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ 		if(bmp && (f = ci_fopen(bmp, "rb")))
+ #else
+ 		if(bmp && (f = fopen(bmp, "rb")))
+diff --git a/src/game/Mesh.cpp b/src/game/Mesh.cpp
+index 20a5407..f5b37ce 100644
+--- a/src/game/Mesh.cpp
++++ b/src/game/Mesh.cpp
+@@ -21,7 +21,7 @@
+ #include <cmath>
+ #include <cstdio>
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/Posix/Directories.cpp b/src/game/Posix/Directories.cpp
+index 44640d8..8598d02 100755
+--- a/src/game/Posix/Directories.cpp
++++ b/src/game/Posix/Directories.cpp
+@@ -16,7 +16,36 @@
+ #include "../Directories.h"
+ #include "cifm.h"
+ #include <sys/stat.h>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ 
++#ifdef __APPLE__
++// MSP: settings, scores, logs and addons live in
++// ~/Library/Application Support/TreadMarks on macOS
++CStr GetAppDataDir()
++{
++    static char* appdata = NULL;
++    if(!appdata) {
++        appdata = (char*)malloc(4096);
++        const char* home = getenv("HOME");
++        snprintf(appdata, 4096, "%s/Library/Application Support", home ? home : "");
++        mkdir(appdata, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
++        strncat(appdata, "/TreadMarks", 4096 - strlen(appdata) - 1);
++        mkdir(appdata, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
++        strncat(appdata, "/", 4096 - strlen(appdata) - 1);
++        // the ladder saves and map stats go in scores/
++        CStr scores = CStr(appdata) + "scores";
++        mkdir(scores.get(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
++    }
++    return CStr(appdata);
++}
++
++CStr GetCommonAppDataDir()
++{
++    return GetAppDataDir();
++}
++#else
+ CStr GetAppDataDir()
+ {
+     static char* appdata = NULL;
+@@ -41,3 +70,4 @@ CStr GetCommonAppDataDir()
+     return CStr("/usr/local/share/TreadMarks/");
+ #endif
+ }
++#endif
+diff --git a/src/game/Quantizer.cpp b/src/game/Quantizer.cpp
+index 8ce82e3..138e42d 100644
+--- a/src/game/Quantizer.cpp
++++ b/src/game/Quantizer.cpp
+@@ -45,7 +45,7 @@
+ 
+ #include "macros.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/Reg.cpp b/src/game/Reg.cpp
+index 229b7f0..77965ad 100644
+--- a/src/game/Reg.cpp
++++ b/src/game/Reg.cpp
+@@ -21,7 +21,7 @@
+ #include "Reg.h"
+ #include "CStr.h"
+ #include "Directories.h"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+diff --git a/src/game/Render.cpp b/src/game/Render.cpp
+index e71bca3..c8d9c35 100644
+--- a/src/game/Render.cpp
++++ b/src/game/Render.cpp
+@@ -29,7 +29,7 @@
+ #include "Terrain.h"
+ #include "Render.h"
+ #include "CamRbd.h"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/ResourceManager.cpp b/src/game/ResourceManager.cpp
+index afa3b9d..207d642 100644
+--- a/src/game/ResourceManager.cpp
++++ b/src/game/ResourceManager.cpp
+@@ -22,7 +22,7 @@
+ 
+ #include "Crypt.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+diff --git a/src/game/Sound.cpp b/src/game/Sound.cpp
+index 9fe311e..5c72a75 100644
+--- a/src/game/Sound.cpp
++++ b/src/game/Sound.cpp
+@@ -22,7 +22,7 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <algorithm>
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #else
+ #define CI_FixName(a) a
+@@ -59,6 +59,7 @@ void Sound::Init(int TotalV)
+ 	ClearVec3(vListenerPos);
+ 	ClearVec3(vListenerRot);
+ 	ClearVec3(vListenerVel);
++	SetListenerRot(vListenerRot);
+ 
+ 	fGlobalPitch = 1.0f;
+ 	fMinDist = 75.0f;
+@@ -131,6 +132,9 @@ void Sound::PlayBuffer(int num, float pri)
+ 		aVoices[iLastVoice].voice.setBuffer(aBuffers[num]->buffer);
+ 		aVoices[iLastVoice].voice.setLoop(aBuffers[num]->bLoop);
+ 		aVoices[iLastVoice].voice.setAttenuation(0.0f);
++		//MSP: listener-relative; PulseAudio positions 3D voices in camera space.
++		aVoices[iLastVoice].voice.setRelativeToListener(true);
++		aVoices[iLastVoice].voice.setPosition(0, 0, 0);
+ 		aVoices[iLastVoice].voice.setVolume(0.0f);
+ 		aVoices[iLastVoice].voice.play();
+ 	}
+@@ -175,8 +179,10 @@ int Sound::GetVoiceWave(int v)
+ //Performs update of 3D spatial positions.
+ bool Sound::PulseAudio()
+ {
+-	sf::Listener::setPosition(vListenerPos[0], vListenerPos[1], vListenerPos[2]);
+-	sf::Listener::setDirection(vListenerRot[0], vListenerRot[1], vListenerRot[2]);
++	//MSP: the listener stays at the origin facing -Z and every voice is
++	//listener-relative. Upstream passed the camera's Euler angles as the
++	//listener direction and never gave voices a position, so all effects sat
++	//at the world origin and were panned/spatialized unpredictably.
+ 
+ 	for(auto it = aVoices.begin(); it != aVoices.end(); ++it)
+ 	{
+@@ -216,6 +222,10 @@ bool Sound::PulseAudio()
+ 					// Update Info
+ 					it->voice.setVolume(aBuffers[it->iBufferId]->fVolumeBias * it->fGain * gainmult * 0.5f * 100.0f);
+ 					it->voice.setPitch(pitch * fGlobalPitch);
++					//MSP: camera-space position (+X right, +Y up, +Z forward) -> OpenAL (-Z forward).
++					Vec3 cam;
++					Vec3MulMat3(norm, mListenerView, cam);
++					it->voice.setPosition(cam[0], cam[1], -cam[2]);
+ 				}
+ 			}
+ 		}
+@@ -232,6 +242,11 @@ void Sound::SetListenerPos(Vec3 pos)
+ void Sound::SetListenerRot(Rot3 rot)
+ {
+ 	CopyVec3(rot, vListenerRot);
++	//MSP: same view rotation PolyRender::SetupCamera builds from these angles.
++	Rot3ToMat3(vListenerRot, mListenerView);
++	for(int i = 0; i < 3; i++)
++		for(int j = i + 1; j < 3; j++)
++			std::swap(mListenerView[i][j], mListenerView[j][i]);
+ }
+ 
+ void Sound::SetListenerVel(Vec3 vel)
+@@ -296,6 +311,7 @@ void Sound::SetVoice2D(int voice)
+ {
+ 	if(voice >= 0 && voice < (int)aVoices.size())
+ 	{
++		aVoices[voice].voice.setRelativeToListener(true);	//MSP: centered, not at the world origin.
+ 		aVoices[voice].voice.setPosition(0, 0, 0);
+ 		aVoices[voice].voice.setPitch(1.0f);
+ 		aVoices[voice].b2DVoice = true;
+diff --git a/src/game/Sound.h b/src/game/Sound.h
+index 0b9c44c..d8ad710 100644
+--- a/src/game/Sound.h
++++ b/src/game/Sound.h
+@@ -130,6 +130,7 @@ private:
+ 	std::vector<SoundBuffer*> aBuffers;
+ 
+ 	Vec3 vListenerPos, vListenerRot, vListenerVel;
++	float mListenerView[3][3];	//MSP: world -> camera space, like PolyRender's view matrix.
+ 	float fMinDist, fMaxDist;
+ 	float fGlobalPitch;
+ 	int iLastVoice;
+diff --git a/src/game/TankRacing.cpp b/src/game/TankRacing.cpp
+index e92bed0..403f560 100644
+--- a/src/game/TankRacing.cpp
++++ b/src/game/TankRacing.cpp
+@@ -42,7 +42,7 @@
+ 
+ #include "version.h"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include <locale.h>
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+@@ -162,8 +162,38 @@ void CheckGraphics()
+ 	}
+ }
+ 
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#include <climits>
++#include <cstdlib>
++#include <unistd.h>
++#include <sys/stat.h>
++
++// MSP: the game data is in Contents/Resources of the app bundle, and the game
++// loads it relative to the working directory (/ when launched from the Finder)
++static void MSP_ChdirToResources()
++{
++	char exe[PATH_MAX];
++	uint32_t size = sizeof(exe);
++	if(_NSGetExecutablePath(exe, &size) != 0) return;
++	char resolved[PATH_MAX];
++	if(!realpath(exe, resolved)) return;
++	char* slash = strrchr(resolved, '/');
++	if(!slash) return;
++	*slash = 0;	// .../Contents/MacOS
++	char resources[PATH_MAX];
++	snprintf(resources, sizeof(resources), "%s/../Resources", resolved);
++	struct stat st;
++	if(stat(resources, &st) == 0 && S_ISDIR(st.st_mode) && chdir(resources) == 0) return;
++	chdir(resolved);	// not in a bundle: the data is next to the executable
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
++#ifdef __APPLE__
++	MSP_ChdirToResources();
++#endif
+ #ifdef USE_QT
+ #ifdef QT_CORE_LIB
+ 	QApplication app(argc, argv);
+@@ -174,7 +204,7 @@ int main(int argc, char** argv)
+ 	app.processEvents();
+ #endif
+ #endif
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ 	setlocale(LC_NUMERIC, "C");
+ #endif
+ 
+diff --git a/src/game/TextLine.cpp b/src/game/TextLine.cpp
+index 62dddba..02afda1 100644
+--- a/src/game/TextLine.cpp
++++ b/src/game/TextLine.cpp
+@@ -18,7 +18,7 @@
+ 
+ #include "TextLine.hpp"
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
+diff --git a/src/game/Timer.cpp b/src/game/Timer.cpp
+index 0938b8f..50cdf61 100644
+--- a/src/game/Timer.cpp
++++ b/src/game/Timer.cpp
+@@ -70,7 +70,9 @@ unsigned int Timer::GetClock()
+     uint64_t end = mach_absolute_time();
+     uint64_t elapsed = end - start;
+     
+-    return elapsed / 1000000 * sTimebaseInfo.numer / sTimebaseInfo.denom;
++    // MSP: convert to nanoseconds before dividing down to milliseconds. Dividing
++    // first made the clock tick in 42ms steps on Apple Silicon (24MHz timebase)
++    return (unsigned int)((elapsed * sTimebaseInfo.numer / sTimebaseInfo.denom) / 1000000);
+ #else
+ 	struct timespec now;
+ 	clock_gettime(CLOCK_MONOTONIC,&now);
+diff --git a/src/game/TxtBlock.cpp b/src/game/TxtBlock.cpp
+index 9c50989..bb4bed3 100644
+--- a/src/game/TxtBlock.cpp
++++ b/src/game/TxtBlock.cpp
+@@ -17,7 +17,7 @@
+ #include <stdlib.h>
+ 
+ #include "TxtBlock.hpp"
+-#ifdef __linux__
++#if defined(__linux__) || defined(__APPLE__)
+ #include "Posix/cifm.h"
+ #define fopen(a, b) ci_fopen(a, b)
+ #endif
