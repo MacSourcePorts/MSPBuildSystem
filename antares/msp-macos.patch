@@ -1,0 +1,26 @@
+diff --git a/configure b/configure
+index 7abef715..64643fdb 100755
+--- a/configure
++++ b/configure
+@@ -80,7 +80,10 @@ def main():
+     config["add_ldflags"] = shlex.split(os.environ.get("LDFLAGS", ""))
+     if args.antares_version:
+         config["antares_version"] = args.antares_version
+-    if args.target_os == "mac":
++    if args.target_os == "mac" and os.environ.get("MACOSX_DEPLOYMENT_TARGET"):
++        # MSP: the build script picks the minimum macOS
++        config["macosx_version_min"] = os.environ["MACOSX_DEPLOYMENT_TARGET"]
++    elif args.target_os == "mac":
+         if int(platform.mac_ver()[0].split(".")[0]) >= 27:
+             config["macosx_version_min"] = "11.0"
+         else:
+@@ -161,7 +164,8 @@ def check_mac(args):
+             "    https://itunes.apple.com/en/app/xcode/id497799835\n"
+             "  After installing, open it and accept the license agreement\n"
+         )
+-    if not cfg.check_brew():
++    # MSP: gn and ninja come from the build script, not Homebrew
++    if os.environ.get("MSP_BUILD") is None and not cfg.check_brew():
+         missing["brew"] = (
+             "* To install Homebrew, run:\n"
+             '    $ /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"\n'
