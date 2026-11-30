@@ -24,11 +24,16 @@ cd ../../${PROJECT_NAME}
 # Dune II ports) rather than .../OpenDUNE, fall back to its data folder
 # whenever the bundle has no game data (and create that folder), and say
 # where the data goes when it's missing. Also fixes the SDL2 renderer's
-# garbage on Metal (upstream issue #406 / PR #408, plus write-only texture
-# locks) and makes the window resizable -- see the patch.
+# leftover garbage on Metal (upstream's #408 fix redraws the whole window, but
+# its default renderer still locks the whole texture and writes only the dirty
+# area, and Metal's locked pixels are write-only) and makes the window
+# resizable -- see the patch.
 # Skip if it's already applied.
+# Apply it as a three-way merge: code that has moved, or changed near our
+# edits, merges like a branch would, and only a real conflict (upstream
+# rewrote the same lines) stops the build, which then needs the patch updated.
 if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
-	git apply "${PATCH_DIR}/msp-macos.patch"
+	git apply --3way "${PATCH_DIR}/msp-macos.patch"
 fi
 
 if [ -n "$2" ]; then
