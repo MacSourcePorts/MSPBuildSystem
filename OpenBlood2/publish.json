@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenBlood2-*.dmg",
+        "sourcePortStub": "openblood2",
+        "buildType": 1
+    }
+]

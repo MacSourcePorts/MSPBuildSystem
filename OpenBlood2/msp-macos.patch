@@ -1,0 +1,209 @@
+diff --git a/cmake/Dependencies.cmake b/cmake/Dependencies.cmake
+index f19cca9d..85a23ff7 100644
+--- a/cmake/Dependencies.cmake
++++ b/cmake/Dependencies.cmake
+@@ -65,7 +65,7 @@ FetchContent_Declare(SDL3
+         -P "${CMAKE_CURRENT_LIST_DIR}/PatchSdlProperties.cmake"
+         COMMAND "${CMAKE_COMMAND}" "-DSDL_SOURCE_DIR=<SOURCE_DIR>"
+         -P "${CMAKE_CURRENT_LIST_DIR}/PatchSdlXrSwapchain.cmake"
+-    SYSTEM EXCLUDE_FROM_ALL)
++    EXCLUDE_FROM_ALL)
+ FetchContent_Declare(spdlog
+     URL https://codeload.github.com/gabime/spdlog/tar.gz/${BLOOD2_SPDLOG_REVISION}
+     URL_HASH SHA256=5097fb362e79a2bd7247beaf1f8377ed60e274fbe83a4b33e7b73383f0279022
+@@ -83,10 +83,10 @@ FetchContent_Declare(enet
+     URL_HASH SHA256=537d42f31b0c0d27f5a9635f6c224f2451c1c1484bfde50e94c884e96181c290
+     DOWNLOAD_NAME enet-${BLOOD2_ENET_REVISION}.tar.gz
+     DOWNLOAD_DIR "${PROJECT_SOURCE_DIR}/.cache/downloads"
+-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE SYSTEM EXCLUDE_FROM_ALL)
++    DOWNLOAD_EXTRACT_TIMESTAMP TRUE EXCLUDE_FROM_ALL)
+ FetchContent_MakeAvailable(enet)
+ set(BUILD_SHARED_LIBS "${blood2_saved_shared_libs}")
+-target_include_directories(enet SYSTEM INTERFACE "${enet_SOURCE_DIR}/include")
++target_include_directories(enet INTERFACE "${enet_SOURCE_DIR}/include")
+ if(BLOOD2_SANITIZERS AND NOT MSVC)
+     target_compile_options(enet PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+ endif()
+diff --git a/src/app/frontend.cpp b/src/app/frontend.cpp
+index d03cfb9f..8a37709e 100644
+--- a/src/app/frontend.cpp
++++ b/src/app/frontend.cpp
+@@ -1971,6 +1971,15 @@ namespace OpenBlood2
+                     next = std::move(stored);
+                 else if (!why.empty())
+                     spdlog::info("Setup: {}", why);
++                // MacSourcePorts: with no playable stored choice, the game in Application
++                // Support/Blood2 or a Steam library.
++                if (!next && portable_ready(state, platform_data_folders(), stored, why))
++                {
++                    spdlog::info("Setup: playing {}", path_text(stored.data_dir));
++                    next = std::move(stored);
++                }
++                else if (!next && !why.empty())
++                    spdlog::info("Setup: data folders: {}", why);
+             }
+         }
+         // --nightmares also applies to a stored or portable choice (an explicit data folder already
+diff --git a/src/app/game_setup.cpp b/src/app/game_setup.cpp
+index 8ec68c63..fb778e67 100644
+--- a/src/app/game_setup.cpp
++++ b/src/app/game_setup.cpp
+@@ -8,6 +8,7 @@
+ #include <jni.h>
+ #endif
+ #include <algorithm>
++#include <fstream>
+ #include <map>
+ #include <set>
+ 
+@@ -304,6 +305,8 @@ namespace OpenBlood2
+ #else
+         for (auto& folder : executable_folders())
+             roots.push_back(std::move(folder));
++        for (auto& folder : platform_data_folders())
++            roots.push_back(std::move(folder));
+ #endif
+         for (const auto& folder : shared)
+         {
+@@ -330,6 +333,73 @@ namespace OpenBlood2
+ #endif
+     }
+ 
++    std::vector<fs::path> platform_data_folders()
++    {
++#if defined(SDL_PLATFORM_MACOS)
++        // MacSourcePorts: the game goes in ~/Library/Application Support/Blood2 (BLOOD2.REZ at its
++        // top, or a copied installation folder inside it). Steam's Blood II is Windows only, but a
++        // copy downloaded into a Mac Steam library (steamcmd, or a copied folder) is found too.
++        std::vector<fs::path> folders;
++        const char* home = SDL_getenv("HOME");
++        if (!home || !*home)
++            return folders;
++        std::error_code ec;
++        const auto add_tree = [&](const fs::path& root)
++        {
++            if (!fs::is_directory(root, ec))
++                return;
++            folders.push_back(root);
++            folders.push_back(root / "Game");
++            for (auto it = fs::directory_iterator(root, ec); !ec && it != fs::directory_iterator{}; it.increment(ec))
++                if (it->is_directory(ec) && !it->path().filename().string().starts_with("."))
++                {
++                    folders.push_back(it->path());
++                    folders.push_back(it->path() / "Game");
++                }
++            ec.clear();
++        };
++        const fs::path user = path_from_utf8(home);
++        add_tree(user / "Library/Application Support/Blood2");
++
++        const fs::path steam = user / "Library/Application Support/Steam";
++        std::vector<fs::path> libraries{steam};
++        if (std::ifstream vdf(steam / "steamapps/libraryfolders.vdf"); vdf)
++            for (std::string line; std::getline(vdf, line);)
++            {
++                const auto key = line.find("\"path\"");
++                if (key == std::string::npos)
++                    continue;
++                const auto start = line.find('"', key + 6);
++                const auto end = start == std::string::npos ? start : line.find('"', start + 1);
++                if (end != std::string::npos)
++                    libraries.push_back(path_from_utf8(line.substr(start + 1, end - start - 1)));
++            }
++        for (const auto& library : libraries)
++        {
++            const auto common = library / "steamapps/common";
++            for (auto it = fs::directory_iterator(common, ec); !ec && it != fs::directory_iterator{}; it.increment(ec))
++                if (lower(path_text(it->path().filename())).find("blood") != std::string::npos &&
++                    it->is_directory(ec))
++                {
++                    folders.push_back(it->path());
++                    folders.push_back(it->path() / "Game");
++                }
++            ec.clear();
++        }
++        // Each folder once, in order (Steam's own library is also listed in the VDF).
++        std::vector<fs::path> unique;
++        for (auto& folder : folders)
++        {
++            auto normal = folder.lexically_normal();
++            if (std::find(unique.begin(), unique.end(), normal) == unique.end())
++                unique.push_back(std::move(normal));
++        }
++        return unique;
++#else
++        return {};
++#endif
++    }
++
+     bool portable_ready(const SetupState& state, const std::vector<fs::path>& folders, Config& config,
+                         std::string& error)
+     {
+diff --git a/src/app/game_setup.h b/src/app/game_setup.h
+index 8f2ae5fd..888f2028 100644
+--- a/src/app/game_setup.h
++++ b/src/app/game_setup.h
+@@ -52,6 +52,9 @@ namespace OpenBlood2
+     std::vector<std::filesystem::path> setup_search_folders(const std::filesystem::path& user_directory);
+     // The executable's folder and its Game folder (desktop; none on mobile).
+     std::vector<std::filesystem::path> executable_folders();
++    // MacSourcePorts: ~/Library/Application Support/Blood2 and its folders, and Blood II folders in
++    // Steam's steamapps/common (macOS; none elsewhere). Played when no stored choice is playable.
++    std::vector<std::filesystem::path> platform_data_folders();
+     // A portable copy: the first playable installation in `folders`, the full game before the
+     // demo, with its enabled mods from `state`. Refusals of found installations go to `error`.
+     bool portable_ready(const SetupState&, const std::vector<std::filesystem::path>& folders, Config& config,
+diff --git a/src/app/setup_screen.cpp b/src/app/setup_screen.cpp
+index ca72707b..5f401c7f 100644
+--- a/src/app/setup_screen.cpp
++++ b/src/app/setup_screen.cpp
+@@ -363,6 +363,14 @@ namespace OpenBlood2
+                  "Copy your Blood II files (with BLOOD2.REZ) into /sdcard/openblood2/game, or the demo's "
+                  "(B2DEMO.REZ) into /sdcard/openblood2/demo, then tap Rescan. No copy of Blood II? Download the "
+                  "free demo below."));
++#elif defined(SDL_PLATFORM_MACOS)
++        // MacSourcePorts: English only; the other catalogs have no such key, so they show this too.
++        ImGui::TextColored(
++            dim, "%s",
++            text("setup.instructions_macos",
++                 "Copy your Blood II folder (CD, GOG or Steam: the one holding BLOOD2.REZ) into "
++                 "~/Library/Application Support/Blood2 and click Rescan, or use Add folder... to choose it. No copy "
++                 "of Blood II? Download the free demo below."));
+ #else
+         ImGui::TextColored(
+             dim, "%s",
+diff --git a/src/engine/user_directory.h b/src/engine/user_directory.h
+index 1a5074da..9cac7e09 100644
+--- a/src/engine/user_directory.h
++++ b/src/engine/user_directory.h
+@@ -2,6 +2,7 @@
+ #include "engine/config.h"
+ #include <SDL3/SDL_error.h>
+ #include <SDL3/SDL_filesystem.h>
++#include <SDL3/SDL_platform.h>
+ #include <SDL3/SDL_stdinc.h>
+ #include <filesystem>
+ #include <string>
+@@ -29,6 +30,22 @@ namespace OpenBlood2
+             output = path;
+             return true;
+         }
++#if defined(SDL_PLATFORM_MACOS)
++        // MacSourcePorts: ~/Library/Application Support/Blood2, the folder the game data goes in.
++        if (const char* home = SDL_getenv("HOME"); home && *home)
++        {
++            std::error_code ec;
++            auto path = path_from_utf8(home) / "Library" / "Application Support" / "Blood2";
++            std::filesystem::create_directories(path, ec);
++            if (ec)
++            {
++                error = "Cannot create " + path_text(path) + ": " + ec.message();
++                return false;
++            }
++            output = path;
++            return true;
++        }
++#endif
+         auto* path = SDL_GetPrefPath("OpenBlood2", "Blood2");
+         if (!path)
+         {
