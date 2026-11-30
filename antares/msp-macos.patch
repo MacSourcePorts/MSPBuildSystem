@@ -24,3 +24,28 @@ index 7abef715..64643fdb 100755
          missing["brew"] = (
              "* To install Homebrew, run:\n"
              '    $ /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"\n'
+diff --git a/src/mac/AntaresExtractDataController.m b/src/mac/AntaresExtractDataController.m
+index 2a980540..233cd8a3 100644
+--- a/src/mac/AntaresExtractDataController.m
++++ b/src/mac/AntaresExtractDataController.m
+@@ -88,6 +88,20 @@ - (void)doWork {
+     NSString* downloads = [antares stringByAppendingPathComponent:@"Downloads"];
+     NSString* scenarios = [antares stringByAppendingPathComponent:@"Scenarios"];
+ 
++    // MSP: the app bundles Ares-1.2.0.zip, so the sounds can be extracted
++    // without downloading it. Copy it to where the extractor looks first;
++    // the extractor still checks its digest, and downloads it if needed.
++    NSString* bundled_zip = [[NSBundle mainBundle] pathForResource:@"Ares-1.2.0" ofType:@"zip"];
++    NSString* downloaded_zip = [downloads stringByAppendingPathComponent:@"Ares-1.2.0.zip"];
++    NSFileManager* fm = [NSFileManager defaultManager];
++    if (bundled_zip && ![fm fileExistsAtPath:downloaded_zip]) {
++        [fm createDirectoryAtPath:downloads
++                withIntermediateDirectories:YES
++                                 attributes:nil
++                                      error:NULL];
++        [fm copyItemAtPath:bundled_zip toPath:downloaded_zip error:NULL];
++    }
++
+     CFStringRef error_message;
+     if (!antares_data_extract(
+                 [downloads UTF8String], [scenarios UTF8String], set_label, self, &error_message)) {

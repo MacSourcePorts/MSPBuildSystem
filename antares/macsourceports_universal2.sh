@@ -42,13 +42,30 @@ if [ ! -x "${GN_DIR}/gn-${GN_VERSION}/out/gn" ]; then
 fi
 export PATH="${GN_DIR}/gn-${GN_VERSION}/out:${PATH}"
 
+# Ares-1.2.0.zip, the original Ares release. On first run Antares extracts
+# the original sounds missing from the free data from it (otherwise it
+# uses stand-ins), downloading it if it isn't in App Support/Antares/
+# Downloads; with no network the Mac app quits. We bundle it and the
+# patch copies it there. Downloaded once, next to the other checkouts.
+# The SHA-1 is the one Antares checks (src/data/extractor.cpp).
+ARES_ZIP_URL="https://downloads.arescentral.org/Ares/Ares-1.2.0.zip"
+ARES_ZIP_SHA1="246c393ca598af68a58cfdd18e1601c1f4f30931"
+ARES_ZIP_DIR="$(cd ../.. && pwd)/ares-data"
+if ! echo "${ARES_ZIP_SHA1}  ${ARES_ZIP_DIR}/Ares-1.2.0.zip" | shasum -a 1 -c - >/dev/null 2>&1; then
+	rm -rf "${ARES_ZIP_DIR}"
+	mkdir -p "${ARES_ZIP_DIR}"
+	curl -fsSL -o "${ARES_ZIP_DIR}/Ares-1.2.0.zip" "${ARES_ZIP_URL}" || exit 1
+	echo "${ARES_ZIP_SHA1}  ${ARES_ZIP_DIR}/Ares-1.2.0.zip" | shasum -a 1 -c - || exit 1
+fi
+
 cd ../../${PROJECT_NAME}
 
 # the build needs the submodules (build rules, libraries, game data)
 git submodule update --init --recursive
 
-# configure tweaks -- see the patch: no Homebrew check (gn is built above,
-# ninja comes from pip), and the minimum macOS comes from us.
+# macOS changes -- see the patch: no Homebrew check in configure (gn is
+# built above, ninja comes from pip), the minimum macOS comes from us, and
+# the bundled Ares-1.2.0.zip is used instead of downloading it.
 # Skip if it's already applied.
 if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
 	git apply "${PATCH_DIR}/msp-macos.patch"
@@ -65,9 +82,8 @@ rm -rf ${BUILT_PRODUCTS_DIR}
 rm -rf out
 
 # Upstream builds a universal (x86_64 + arm64) Antares.app with its game
-# data in Resources, linked only to system frameworks. The rest of the
-# data (the original Ares sounds and music) is downloaded on first run into
-# ~/Library/Application Support/Antares.
+# data in Resources, linked only to system frameworks. The original sounds
+# are extracted on first run into ~/Library/Application Support/Antares.
 MSP_BUILD=1 python3 ./configure --mode opt --target-os mac --antares-version "${APP_VERSION}" || exit 1
 out/cur/ninja -C out/cur || exit 1
 
@@ -86,6 +102,7 @@ echo -n ${PKGINFO} > "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/PkgInfo"
 # our icon in place of theirs (same name, which their Info.plist points to)
 rm -f "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${ICONS}"
 cp "${ICONSDIR}/${ICONS}" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${ICONS}" || exit 1
+cp "${ARES_ZIP_DIR}/Ares-1.2.0.zip" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
 cp README.rst COPYING COPYING.LESSER AUTHORS "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
 
 # no /usr/local libraries to bundle, but check
