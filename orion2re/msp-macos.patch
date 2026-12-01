@@ -1,0 +1,71 @@
+diff --git a/src/game/user_paths.cpp b/src/game/user_paths.cpp
+index 8472dbe..627d256 100644
+--- a/src/game/user_paths.cpp
++++ b/src/game/user_paths.cpp
+@@ -106,6 +106,11 @@ namespace user_paths {
+             if (value != nullptr && value[0] != '\0') {
+                 return strcmp(value, "0") != 0;
+             }
++#if defined(__APPLE__)
++            // MSP: the app bundle is never a place for saves or game files.
++            (void)executable_directory;
++            return true;
++#endif
+             const std::string marker = std::string(executable_directory) + XDG_MARKER_NAME;
+             SDL_PathInfo info;
+             if (SDL_GetPathInfo(marker.c_str(), &info)) {
+@@ -174,6 +179,16 @@ namespace user_paths {
+             return false;
+         }
+ 
++#if defined(__APPLE__)
++        // MSP: one folder, named for the game, holds the original game files
++        // alongside saves, settings, user mods and logs, like the original
++        // game's own folder.
++        const std::string support = home + "Library/Application Support/MasterOfOrion2/";
++        for (std::string& directory : state.directories) {
++            directory = support;
++        }
++        state.game_asset_directories.push_back(support);
++#else
+         const std::string data_home = Base_Directory_("XDG_DATA_HOME", home, ".local/share/");
+         state.directories[USER_DIRECTORY_CONFIG] = Base_Directory_("XDG_CONFIG_HOME", home, ".config/") + APPLICATION_DIRECTORY_NAME;
+         state.directories[USER_DIRECTORY_DATA] = data_home + APPLICATION_DIRECTORY_NAME;
+@@ -198,6 +213,7 @@ namespace user_paths {
+             }
+             cursor = end + 1;
+         }
++#endif
+ 
+         for (const std::string& directory : state.directories) {
+             if (!Create_Directories_(directory)) {
+diff --git a/src/game/user_paths.h b/src/game/user_paths.h
+index 8e781ae..8a713a1 100644
+--- a/src/game/user_paths.h
++++ b/src/game/user_paths.h
+@@ -13,7 +13,9 @@ namespace user_paths {
+         USER_DIRECTORY_COUNT,
+     };
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__APPLE__)
++    // MSP: macOS uses the same user-paths mode, rooted in
++    // ~/Library/Application Support/MasterOfOrion2 (see user_paths.cpp).
+     inline constexpr bool PLATFORM_USES_XDG = true;
+ #else
+     inline constexpr bool PLATFORM_USES_XDG = false;
+diff --git a/src/main.cpp b/src/main.cpp
+index 47cb740..a9eb9f9 100755
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -178,6 +178,10 @@ int main(int argc, char** argv) {
+ 
+ #if defined(ORION2RE_DATADIR)
+     const char* installed_datadir = ORION2RE_DATADIR;
++#elif defined(__APPLE__)
++    // MSP: runtime data (data/base.zip, mods, orion2re.cfg) is in the app
++    // bundle's Resources, which is SDL's base path for a bundled app.
++    const char* installed_datadir = SDL_GetBasePath();
+ #else
+     const char* installed_datadir = nullptr;
+ #endif

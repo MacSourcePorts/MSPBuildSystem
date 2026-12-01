@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "orion2re-*.dmg",
+        "sourcePortStub": "orion2re",
+        "buildType": 1
+    }
+]
