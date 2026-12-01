@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e684aa52..b43e29c1 100644
+index e684aa525..b43e29c1d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -297,8 +297,11 @@ endif ()
@@ -17,10 +17,10 @@ index e684aa52..b43e29c1 100644
      find_package(GTest REQUIRED)
      add_subdirectory(remc2-unit-test)
 diff --git a/remc1/Mc1Main.cpp b/remc1/Mc1Main.cpp
-index 24295122..b15d07ab 100644
+index 71376bc30..f5f439558 100644
 --- a/remc1/Mc1Main.cpp
 +++ b/remc1/Mc1Main.cpp
-@@ -17,6 +17,9 @@
+@@ -19,6 +19,9 @@
  #include "../remc2/portability/port_sdl_vga_mouse.h"
  #include "../remc2/portability/port_time.h"
  #include "../remc2/shared/EventDispatcher.h"
@@ -30,7 +30,7 @@ index 24295122..b15d07ab 100644
  
  // a folder of the config: the existing one in the data locations, else (e.g. the install folder before the install) next to the .exe
  static std::string Mc1FolderPath(const std::string& folder)
-@@ -43,6 +46,10 @@ int Mc1Main(int argc, char** argv)
+@@ -55,6 +58,10 @@ int Mc1Main(int argc, char** argv)
  		return -1;
  	}
  	EventDispatcher::I = new EventDispatcher();
@@ -39,25 +39,10 @@ index 24295122..b15d07ab 100644
 +	MspPrepareGameData([](const std::string& message) { Logger->info("{}", message); });
 +#endif
  
- 	// -game select shows the Magic Carpet Plus selector, -game mc1 / mc1hw start the game directly
- 	int16_t game = SELECTED_MAGIC_CARPET;
-diff --git a/remc1/engine/Mc1World.cpp b/remc1/engine/Mc1World.cpp
-index ec78a5ba..7748594c 100644
---- a/remc1/engine/Mc1World.cpp
-+++ b/remc1/engine/Mc1World.cpp
-@@ -67,6 +67,10 @@ void GameLoop_34610_349D0()
- 
- void GameFrame_34530_348F0()
- {
-+	// port: the start of the frame for the maxGameFps lock in the blit (as
-+	// MC2's DrawAndEventsInGame_47560), else LockFps never waits and the game
-+	// runs as fast as the machine can
-+	SetFrameStart(std::chrono::system_clock::now());
- 	Type_Mc1Settings_AE408_AE3F8* settings = mc1Settings_AE408_AE3F8;
- 	if (!mc1State_AE400_AE3F0->screenSize_0x219B_8603)
- 		UpdatePalette_34690_34A50();
+ 	// port: the screen buffer of MC2 (support_begin, without its MC2 tables) for the work screen (pdwScreenBuffer_351628):
+ 	// big enough for every game resolution, with room either side for the sprites drawn past the edges. Released also when
 diff --git a/remc2-configurator/CMakeLists.txt b/remc2-configurator/CMakeLists.txt
-index 2398b78f..4465ac75 100644
+index 2398b78fd..4465ac751 100644
 --- a/remc2-configurator/CMakeLists.txt
 +++ b/remc2-configurator/CMakeLists.txt
 @@ -8,6 +8,8 @@ set(SOURCE_FILES_CONFIGURATOR
@@ -78,7 +63,7 @@ index 2398b78f..4465ac75 100644
  
  if (APPLE)
 diff --git a/remc2-configurator/GameFilesDialog.cpp b/remc2-configurator/GameFilesDialog.cpp
-index d231f75d..a32148a4 100644
+index d231f75df..a32148a4e 100644
 --- a/remc2-configurator/GameFilesDialog.cpp
 +++ b/remc2-configurator/GameFilesDialog.cpp
 @@ -1,13 +1,18 @@
@@ -101,7 +86,7 @@ index d231f75d..a32148a4 100644
  };
  
 diff --git a/remc2-configurator/LaunchOptionsDialog.cpp b/remc2-configurator/LaunchOptionsDialog.cpp
-index e3859b3a..a247006c 100644
+index e3859b3a8..a247006c7 100644
 --- a/remc2-configurator/LaunchOptionsDialog.cpp
 +++ b/remc2-configurator/LaunchOptionsDialog.cpp
 @@ -1,11 +1,17 @@
@@ -124,7 +109,7 @@ index e3859b3a..a247006c 100644
  LaunchOptionsDialog::LaunchOptionsDialog(wxWindow* parent, std::string launchArguments)
  	: wxDialog(parent, wxID_ANY, "Launch Options", wxDefaultPosition, wxSize(430, 500),
 diff --git a/remc2-configurator/MainFrame.cpp b/remc2-configurator/MainFrame.cpp
-index 0fa9f6f4..fdf14a79 100644
+index 0fa9f6f48..fdf14a79a 100644
 --- a/remc2-configurator/MainFrame.cpp
 +++ b/remc2-configurator/MainFrame.cpp
 @@ -1,6 +1,9 @@
@@ -178,7 +163,7 @@ index 0fa9f6f4..fdf14a79 100644
  {
  	button->Enable(missing.empty());
 diff --git a/remc2-configurator/MainFrame.h b/remc2-configurator/MainFrame.h
-index 92948603..2aca137e 100644
+index 929486037..2aca137ea 100644
 --- a/remc2-configurator/MainFrame.h
 +++ b/remc2-configurator/MainFrame.h
 @@ -10,6 +10,7 @@ class MainFrame : public wxFrame
@@ -190,7 +175,7 @@ index 92948603..2aca137e 100644
  private:
  
 diff --git a/remc2-configurator/PathHelpers.cpp b/remc2-configurator/PathHelpers.cpp
-index 784cea9a..00041292 100644
+index 784cea9a5..000412929 100644
 --- a/remc2-configurator/PathHelpers.cpp
 +++ b/remc2-configurator/PathHelpers.cpp
 @@ -1,5 +1,13 @@
@@ -318,10 +303,10 @@ index 784cea9a..00041292 100644
 +}
 +#endif
 diff --git a/remc2-configurator/PathHelpers.h b/remc2-configurator/PathHelpers.h
-index 4203a4a0..94c6aff5 100644
+index 4203a4a02..f535cd920 100644
 --- a/remc2-configurator/PathHelpers.h
 +++ b/remc2-configurator/PathHelpers.h
-@@ -18,3 +18,14 @@ wxString ToAbsolute(const wxString& path);
+@@ -18,3 +18,13 @@ wxString ToAbsolute(const wxString& path);
  
  bool LaunchGame(const wxString& args);
  
@@ -335,9 +320,8 @@ index 4203a4a0..94c6aff5 100644
 +// MSP: says where the games' files go, and opens those folders
 +void ShowMissingDataMessage();
 +#endif
-+
 diff --git a/remc2-configurator/Remc2ConfiguratorApp.cpp b/remc2-configurator/Remc2ConfiguratorApp.cpp
-index fb9ac9bf..ac6d1a35 100644
+index fb9ac9bfd..ac6d1a356 100644
 --- a/remc2-configurator/Remc2ConfiguratorApp.cpp
 +++ b/remc2-configurator/Remc2ConfiguratorApp.cpp
 @@ -8,9 +8,19 @@ public:
@@ -361,7 +345,7 @@ index fb9ac9bf..ac6d1a35 100644
  }
  
 diff --git a/remc2-editor/CMakeLists.txt b/remc2-editor/CMakeLists.txt
-index dc70f396..839d3856 100644
+index dc70f396d..839d38561 100644
 --- a/remc2-editor/CMakeLists.txt
 +++ b/remc2-editor/CMakeLists.txt
 @@ -101,6 +101,7 @@ set(SOURCE_FILES_EDITOR
@@ -373,10 +357,10 @@ index dc70f396..839d3856 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2-regression-test/CMakeLists.txt b/remc2-regression-test/CMakeLists.txt
-index 5214c128..c26f7c67 100644
+index d23037ffe..720d7217d 100644
 --- a/remc2-regression-test/CMakeLists.txt
 +++ b/remc2-regression-test/CMakeLists.txt
-@@ -97,6 +97,7 @@ set(SOURCE_FILES_REGRESSIONTESTS
+@@ -138,6 +138,7 @@ set(SOURCE_FILES_REGRESSIONTESTS
      "../remc2/portability/fcaseopen.cpp"
      "../remc2/portability/fcaseopen.h"
      "../remc2/portability/port_filesystem.cpp"
@@ -385,7 +369,7 @@ index 5214c128..c26f7c67 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2-unit-test/CMakeLists.txt b/remc2-unit-test/CMakeLists.txt
-index 25dda162..3e746f4c 100644
+index 25dda1625..3e746f4ca 100644
 --- a/remc2-unit-test/CMakeLists.txt
 +++ b/remc2-unit-test/CMakeLists.txt
 @@ -111,6 +111,7 @@ set(SOURCE_FILES_UNITTESTS_DEPENDENCIES
@@ -397,7 +381,7 @@ index 25dda162..3e746f4c 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2/CMakeLists.txt b/remc2/CMakeLists.txt
-index 1a435e82..c1788e51 100644
+index 6288dfdd5..aeed2e828 100644
 --- a/remc2/CMakeLists.txt
 +++ b/remc2/CMakeLists.txt
 @@ -198,6 +198,8 @@ set(SOURCE_FILES__portability
@@ -410,7 +394,7 @@ index 1a435e82..c1788e51 100644
      "portability/InputRecorder.h"
      "portability/port_outputs.cpp"
 diff --git a/remc2/engine/read_config.cpp b/remc2/engine/read_config.cpp
-index b4a24d09..485786aa 100644
+index 3b441ae70..4154355cf 100644
 --- a/remc2/engine/read_config.cpp
 +++ b/remc2/engine/read_config.cpp
 @@ -20,6 +20,9 @@
@@ -423,7 +407,7 @@ index b4a24d09..485786aa 100644
  #include "../portability/port_sdl_sound.h"
  #include "../portability/port_time.h"
  
-@@ -132,6 +135,10 @@ std::string findConfigFile() {
+@@ -134,6 +137,10 @@ std::string findConfigFile() {
  		config_locations.push_back(CommandLineParams.GetConfigFilePath());
  	}
  	else {
@@ -434,7 +418,7 @@ index b4a24d09..485786aa 100644
  #if defined(__linux__) || defined(__APPLE__)
  		auto env_home_dir = std::getenv("HOME");
  		auto env_xdg_config_home_dir = std::getenv("XDG_CONFIG_HOME");
-@@ -155,6 +162,9 @@ std::string findConfigFile() {
+@@ -157,6 +164,9 @@ std::string findConfigFile() {
  		}
  #endif //__linux__
  		config_locations.push_back(get_exe_path() + "/config.json");
@@ -446,7 +430,7 @@ index b4a24d09..485786aa 100644
  	// first location at which an configfile can be found is chosen
 diff --git a/remc2/portability/msp_macos.cpp b/remc2/portability/msp_macos.cpp
 new file mode 100644
-index 00000000..12a75f91
+index 000000000..12a75f91a
 --- /dev/null
 +++ b/remc2/portability/msp_macos.cpp
 @@ -0,0 +1,416 @@
@@ -868,7 +852,7 @@ index 00000000..12a75f91
 +#endif
 diff --git a/remc2/portability/msp_macos.h b/remc2/portability/msp_macos.h
 new file mode 100644
-index 00000000..83df9e2c
+index 000000000..83df9e2c3
 --- /dev/null
 +++ b/remc2/portability/msp_macos.h
 @@ -0,0 +1,53 @@
@@ -926,7 +910,7 @@ index 00000000..83df9e2c
 +std::string MspMissingDataText();
 +#endif
 diff --git a/remc2/portability/port_filesystem.cpp b/remc2/portability/port_filesystem.cpp
-index d1abb560..f77c9131 100644
+index d1abb5602..f77c9131e 100644
 --- a/remc2/portability/port_filesystem.cpp
 +++ b/remc2/portability/port_filesystem.cpp
 @@ -30,6 +30,7 @@ spdlog::logger* Logger = nullptr;
@@ -974,7 +958,7 @@ index d1abb560..f77c9131 100644
  	std::string file_found;
  
 diff --git a/remc2/portability/port_sdl_vga_mouse.cpp b/remc2/portability/port_sdl_vga_mouse.cpp
-index db3ce58b..8c9fca26 100644
+index 63e813cf2..bb7c8f5ec 100644
 --- a/remc2/portability/port_sdl_vga_mouse.cpp
 +++ b/remc2/portability/port_sdl_vga_mouse.cpp
 @@ -267,6 +267,17 @@ void CreateWindowAndSurfaces(const SDL_Rect& display, int gameResWidth, int game
@@ -996,7 +980,7 @@ index db3ce58b..8c9fca26 100644
  		SDL_CreateRenderer(m_window, -1, SDL_RENDERER_ACCELERATED |
  			SDL_RENDERER_TARGETTEXTURE);
 diff --git a/remc2/sub_main.cpp b/remc2/sub_main.cpp
-index 0d2c2d30..5d652130 100644
+index 0d2c2d306..5d652130a 100644
 --- a/remc2/sub_main.cpp
 +++ b/remc2/sub_main.cpp
 @@ -51,6 +51,9 @@ after NetworkCancel_748F7 not changed

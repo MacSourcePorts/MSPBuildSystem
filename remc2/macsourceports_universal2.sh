@@ -107,10 +107,13 @@ mkdir -p "${RESOURCES}/font"
 cp remc2/font/16x16-font.bmp remc2/font/8x8-font.bmp remc2/font/UbuntuMono-B.ttf "${RESOURCES}/font"
 ditto build-msp/remc2/shaders "${RESOURCES}/shaders"
 ditto remc2-configurator/images "${RESOURCES}/images"
-mkdir -p "${RESOURCES}/MC2"
-for dir in music-ogg awe32data graphics; do
+mkdir -p "${RESOURCES}/MC2" "${RESOURCES}/sound"
+for dir in music-ogg graphics; do
 	ditto enhancedassets/MC2/${dir} "${RESOURCES}/MC2/${dir}"
 done
+ditto enhancedassets/sound/awe32data "${RESOURCES}/sound/awe32data"
+# (install() also has enhancedassets/MC1/music-ogg, left out while the patch
+# hides Magic Carpet / Hidden Worlds -- MSP_MC1_ENABLED in msp_macos.h)
 cp README.md "${RESOURCES}"
 
 # MoltenVK, found by the Vulkan loader through the ICD in Resources
