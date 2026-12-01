@@ -58,9 +58,13 @@ if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
 fi
 
 if [ -n "$2" ]; then
-	# 0.9.18.0-alpha-looking-glass -> 0.9.18.0
+	# 0.9.18.0-alpha-looking-glass -> 0.9.18.0; a dated version of the latest
+	# code (0.9.18.0-20261201) stays as it is, publish looks for its date
 	APP_VERSION="${2#v}"
-	export APP_VERSION="${APP_VERSION%%-*}"
+	if [[ ! "$APP_VERSION" =~ ^[0-9.]+-[0-9]{8}$ ]]; then
+		APP_VERSION="${APP_VERSION%%-*}"
+	fi
+	export APP_VERSION
 	echo "Setting version to: $APP_VERSION"
 else
 	echo "Leaving version at : $APP_VERSION"
