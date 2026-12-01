@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "NXEngine-*.dmg",
+        "sourcePortStub": "nxengine-evo",
+        "buildType": 1
+    }
+]

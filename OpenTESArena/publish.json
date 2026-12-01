@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenTESArena-*.dmg",
+        "sourcePortStub": "opentesarena",
+        "buildType": 1
+    }
+]

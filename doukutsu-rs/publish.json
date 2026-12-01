@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "doukutsu-rs-*.dmg",
+        "sourcePortStub": "doukutsu-rs",
+        "buildType": 1
+    }
+]

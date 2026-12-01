@@ -9,8 +9,9 @@
 # upstream uses, and MSPBuildSystem/antares/msp-macos.patch lets configure
 # run without Homebrew and take our minimum macOS. Upstream's universal
 # Antares.app is used as is (system frameworks only). The Ares scenario
-# data is in the repo; the original sounds and music are downloaded on
-# first run into ~/Library/Application Support/Antares.
+# data is in the repo. Ares-1.2.0.zip, which the original sounds are
+# extracted from on first run, is bundled (the patch copies it to where
+# Antares looks) so nothing is downloaded.
 
 import os
 from buildbot.plugins import steps, util, changes, schedulers

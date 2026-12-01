@@ -1,0 +1,78 @@
+diff --git a/build.rs b/build.rs
+index 71349e4..e914ebe 100644
+--- a/build.rs
++++ b/build.rs
+@@ -23,7 +23,10 @@ fn main() {
+     }
+ 
+     if target.contains("darwin") {
+-        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=10.15");
++        // MSP: honour a deployment target from the environment (10.15 otherwise)
++        let deployment_target = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "10.15".to_string());
++        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
++        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={}", deployment_target);
+         println!("cargo:rustc-link-arg=-weak_framework");
+         println!("cargo:rustc-link-arg=GameController");
+         println!("cargo:rustc-link-arg=-weak_framework");
+diff --git a/src/game/filesystem_container.rs b/src/game/filesystem_container.rs
+index 5be25e5..561887d 100644
+--- a/src/game/filesystem_container.rs
++++ b/src/game/filesystem_container.rs
+@@ -10,6 +10,47 @@ use crate::{
+     },
+ };
+ 
++// MSP: game data outside the app bundle. In order:
++//  1. ~/Library/Application Support/CaveStory, when its data folder has
++//     something in it or Doukutsu.exe is there (freeware: copy the whole
++//     freeware folder in; Cave Story+: copy its data folder in)
++//  2. a Steam install of Cave Story+ with the classic data/base layout
++//     (the "legacy" beta in Steam; the 2026 default has no Mac data)
++//  3. ~/Library/Application Support/CaveStory anyway (created, so the
++//     "open game directory" option takes people somewhere useful)
++// The working directory is set to the App Support folder so the freeware
++// Doukutsu.exe resource extraction finds the exe and writes to data there.
++#[cfg(target_os = "macos")]
++fn msp_find_data_dir() -> Option<PathBuf> {
++    let home = PathBuf::from(std::env::var_os("HOME")?);
++
++    let mut app_support = home.clone();
++    app_support.push("Library/Application Support/CaveStory");
++    let app_support_data = app_support.join("data");
++
++    let has_data = std::fs::read_dir(&app_support_data).map(|mut d| d.next().is_some()).unwrap_or(false);
++    let use_app_support = |dir: PathBuf| {
++        let _ = std::fs::create_dir_all(dir.join("data"));
++        let _ = std::env::set_current_dir(&dir);
++        log::info!("Using data in {:?}", dir);
++        Some(dir)
++    };
++
++    if has_data || app_support.join("Doukutsu.exe").is_file() {
++        return use_app_support(app_support);
++    }
++
++    let mut steam = home.clone();
++    steam.push("Library/Application Support/Steam/steamapps/common/Cave Story+");
++    if steam.join("data/base").is_dir() {
++        log::info!("Cave Story+ Steam install detected at {:?}", steam);
++        return Some(steam);
++    }
++
++    log::info!("No game data found; put it in {:?}", app_support);
++    use_app_support(app_support)
++}
++
+ pub struct FilesystemContainer {
+     pub user_path: PathBuf,
+     pub game_path: PathBuf,
+@@ -54,7 +95,8 @@ impl FilesystemContainer {
+                         log::info!("Cave Story+ Steam detected");
+                         resource_dir = csplus_data_dir;
+                     } else {
+-                        resource_dir = bundle_dir;
++                        // MSP: data lives outside the bundle
++                        resource_dir = msp_find_data_dir().unwrap_or(bundle_dir);
+                     }
+                 }
+             }

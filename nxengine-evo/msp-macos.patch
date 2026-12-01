@@ -1,0 +1,24 @@
+diff --git a/src/ResourceManager.cpp b/src/ResourceManager.cpp
+index 29355ae..1ba67ba 100644
+--- a/src/ResourceManager.cpp
++++ b/src/ResourceManager.cpp
+@@ -119,6 +119,19 @@ std::string ResourceManager::getPath(const std::string &filename, bool localized
+     _paths.push_back(userResBase + "data/" + filename);
+   }
+ 
++#if defined(__APPLE__)
++  // MSP: Cave Story data shared with other ports in
++  // ~/Library/Application Support/CaveStory/data, ahead of the freeware
++  // data bundled in the app. Files it doesn't have come from the bundle.
++  const char *home = getenv("HOME");
++  if (home && *home)
++  {
++    std::string shared = std::string(home) + "/Library/Application Support/CaveStory/data/";
++    if (localized) _paths.push_back(shared + "lang/" + std::string(settings->language) + "/" + filename);
++    _paths.push_back(shared + filename);
++  }
++#endif
++
+   #if defined(DATADIR)
+     std::string _data(DATADIR);
+   #else

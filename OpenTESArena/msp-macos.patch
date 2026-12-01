@@ -1,0 +1,114 @@
+diff --git a/OpenTESArena/CMakeLists.txt b/OpenTESArena/CMakeLists.txt
+index bc8a7e6f..d9ee4d31 100644
+--- a/OpenTESArena/CMakeLists.txt
++++ b/OpenTESArena/CMakeLists.txt
+@@ -694,7 +694,7 @@ ENDIF()
+ SET(TES_DATA_FOLDER ${CMAKE_SOURCE_DIR}/data)
+ SET(TES_OPTIONS_FOLDER ${CMAKE_SOURCE_DIR}/options)
+ 
+-IF (NOT APPLE)
++IF (NOT APPLE OR MSP_BUILD)
+     ADD_EXECUTABLE(otesa ${TES_SOURCES} ${TES_WIN32_RESOURCES})
+     SET(TES_EXECUTABLE_RESOURCES_FOLDER $<TARGET_FILE_DIR:otesa>)
+ ELSEIF (APPLE)
+@@ -711,6 +711,12 @@ ENDIF()
+ 
+ TARGET_INCLUDE_DIRECTORIES(otesa PUBLIC "${JoltPhysics_SOURCE_DIR}/..")
+ TARGET_LINK_LIBRARIES(otesa Jolt components ${EXTERNAL_LIBS})
++
++# MSP: SDL2 (before 2.32) defines its own Vulkan handle macros when SDL_vulkan.h comes before
++# vulkan.hpp, which breaks vulkan.hpp's VK_NULL_HANDLE template arguments. Include vulkan.h first.
++IF (MSP_BUILD AND VULKAN_FOUND)
++    TARGET_COMPILE_OPTIONS(otesa PRIVATE -include vulkan/vulkan.h)
++ENDIF()
+ SET_TARGET_PROPERTIES(otesa PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${OpenTESArena_BINARY_DIR})
+ 
+ IF (WIN32)
+@@ -728,7 +734,7 @@ IF (WIN32)
+     #ADD_CUSTOM_COMMAND(TARGET otesa POST_BUILD
+     #    COMMAND ${CMAKE_COMMAND} -E copy -t ${TES_EXECUTABLE_RESOURCES_FOLDER} $<TARGET_RUNTIME_DLLS:otesa>
+     #    COMMAND_EXPAND_LISTS)
+-ELSEIF (APPLE)
++ELSEIF (APPLE AND NOT MSP_BUILD)
+     SET(TES_DYLIB_DESTINATION_FOLDER $<TARGET_BUNDLE_CONTENT_DIR:otesa>/Frameworks)
+     ADD_CUSTOM_COMMAND(TARGET otesa POST_BUILD
+         COMMAND ${CMAKE_COMMAND} -E make_directory ${TES_DYLIB_DESTINATION_FOLDER})
+diff --git a/OpenTESArena/src/Game/Game.cpp b/OpenTESArena/src/Game/Game.cpp
+index 3f8c5a03..09883129 100644
+--- a/OpenTESArena/src/Game/Game.cpp
++++ b/OpenTESArena/src/Game/Game.cpp
+@@ -252,6 +252,18 @@ bool Game::init()
+ 	allArenaPaths.insert(allArenaPaths.end(), arenaPathsFromSteam.begin(), arenaPathsFromSteam.end());
+ 	allArenaPaths.insert(allArenaPaths.end(), arenaPathsFromGog.begin(), arenaPathsFromGog.end());
+ 
++#ifdef __APPLE__
++	// MSP: the Arena data (a copy of the GOG or Steam install, the folder with ACD.EXE or A.EXE) goes in
++	// ~/Library/Application Support/TESArena, or its ARENA subfolder (the Steam layout).
++	if (const char *home = SDL_getenv("HOME"))
++	{
++		const std::string appSupportPath = std::string(home) + "/Library/Application Support/TESArena";
++		allArenaPaths.emplace_back(appSupportPath);
++		allArenaPaths.emplace_back(appSupportPath + "/ARENA");
++		allArenaPaths.emplace_back(appSupportPath + "/ARENACD");
++	}
++#endif
++
+ 	std::string arenaPath;
+ 	bool isFloppyDiskVersion;
+ 	if (!TryGetArenaAssetsDirectory(allArenaPaths, basePath, &arenaPath, &isFloppyDiskVersion))
+@@ -263,7 +275,36 @@ bool Game::init()
+ 	VFS::Manager::get().initialize(std::string(arenaPath));
+ 
+ 	const bool midiPathIsRelative = Path::isRelative(this->options.getAudio_MidiConfig().c_str());
+-	const std::string midiFilePath = (midiPathIsRelative ? basePath : "") + this->options.getAudio_MidiConfig();
++	std::string midiFilePath = (midiPathIsRelative ? basePath : "") + this->options.getAudio_MidiConfig();
++#ifdef __APPLE__
++	// MSP: a MIDI config (e.g. a patch set's .cfg) in ~/Library/Application Support/TESArena overrides the
++	// bundled eawpats. "data/eawpats/gravis.cfg" is looked for as TESArena/data/eawpats/gravis.cfg, then
++	// TESArena/eawpats/gravis.cfg.
++	if (midiPathIsRelative)
++	{
++		if (const char *home = SDL_getenv("HOME"))
++		{
++			const std::string appSupportPath = std::string(home) + "/Library/Application Support/TESArena/";
++			const std::string &midiConfig = this->options.getAudio_MidiConfig();
++			std::vector<std::string> candidates = { appSupportPath + midiConfig };
++			if (midiConfig.rfind("data/", 0) == 0)
++			{
++				candidates.emplace_back(appSupportPath + midiConfig.substr(5));
++			}
++
++			for (const std::string &candidate : candidates)
++			{
++				std::error_code dummy;
++				if (std::filesystem::is_regular_file(candidate, dummy))
++				{
++					DebugLogFormat("Using MIDI config \"%s\".", candidate.c_str());
++					midiFilePath = candidate;
++					break;
++				}
++			}
++		}
++	}
++#endif
+ 	const std::string audioDataPath = dataFolderPath + "audio/";
+ 	this->audioManager.init(this->options.getAudio_MusicVolume(), this->options.getAudio_SoundVolume(),
+ 		this->options.getAudio_SoundChannels(), this->options.getAudio_SoundResampling(),
+@@ -287,7 +328,16 @@ bool Game::init()
+ 	const int renderThreadsMode = this->options.getGraphics_RenderThreadsMode();
+ 	const DitheringMode ditheringMode = static_cast<DitheringMode>(this->options.getGraphics_DitheringMode());
+ 	const bool enableValidationLayers = this->options.getMisc_EnableValidationLayers();
+-	if (!this->renderer.init(&this->window, renderBackendType, resolutionScaleFunc, renderThreadsMode, ditheringMode, enableValidationLayers, dataFolderPath))
++	bool rendererInited = this->renderer.init(&this->window, renderBackendType, resolutionScaleFunc, renderThreadsMode, ditheringMode, enableValidationLayers, dataFolderPath);
++#ifdef __APPLE__
++	// MSP: no Vulkan (e.g. MoltenVK needs macOS 12+, or no Metal GPU) -- fall back to the software renderer.
++	if (!rendererInited && (renderBackendType == RenderBackendType::Vulkan))
++	{
++		DebugLogWarning("Couldn't init Vulkan renderer, falling back to software renderer.");
++		rendererInited = this->renderer.init(&this->window, RenderBackendType::Sdl2DSoft3D, resolutionScaleFunc, renderThreadsMode, ditheringMode, enableValidationLayers, dataFolderPath);
++	}
++#endif
++	if (!rendererInited)
+ 	{
+ 		DebugLogErrorFormat("Couldn't init renderer.");
+ 		return false;
