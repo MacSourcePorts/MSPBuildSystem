@@ -74,7 +74,14 @@ cp tools/macos-app/SUN.INI "${RESOURCES}/"
 cp LICENSE.md THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md README.md "${RESOURCES}/"
 
 for f in "${MACOS}/${EXECUTABLE_NAME}" "${MACOS}/OpenTS-engine"; do
-	lipo "$f" -verify_arch arm64 x86_64 || { echo "$f isn't universal"; exit 1; }
+	# lipo -archs, not -verify_arch: older lipo rejects "-verify_arch arm64 x86_64"
+	ARCHS=" $(lipo -archs "$f") "
+	for a in arm64 x86_64; do
+		case "$ARCHS" in
+			*" $a "*) ;;
+			*) echo "$f isn't universal (${ARCHS})"; exit 1 ;;
+		esac
+	done
 done
 
 # sign and notarize
