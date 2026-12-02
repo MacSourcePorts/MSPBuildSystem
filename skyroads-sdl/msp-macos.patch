@@ -1,0 +1,17 @@
+diff --git a/src/platform.c b/src/platform.c
+index c4001e2..6e18c04 100644
+--- a/src/platform.c
++++ b/src/platform.c
+@@ -281,7 +281,12 @@ void plat_debug_dump(const uint8_t *fb, const uint8_t (*pal)[3]) {
+ 
+ const char *plat_pref_path(void) {
+     static char *p;
++#ifdef __APPLE__
++    /* Mac Source Ports: ~/Library/Application Support/SkyRoads */
++    if (!p) p = SDL_GetPrefPath("", "SkyRoads");
++#else
+     if (!p) p = SDL_GetPrefPath("SkyRoadsNative", "SkyRoads");
++#endif
+     return p ? p : "./";
+ }
+ const char *plat_base_path(void) {

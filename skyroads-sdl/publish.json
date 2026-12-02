@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "SkyRoads-*.dmg",
+        "sourcePortStub": "skyroads-sdl",
+        "buildType": 1
+    }
+]
