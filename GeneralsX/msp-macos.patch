@@ -1,0 +1,394 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bca63ba39..68932e92f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -178,6 +178,11 @@ if(RTS_BUILD_ZEROHOUR)
+     add_subdirectory(GeneralsMD)
+     if(TARGET sage_patch)
+         add_dependencies(z_generals sage_patch)
++        # MacSourcePorts: link SagePatch so it loads at launch (its __interpose table applies)
++        # instead of needing DYLD_INSERT_LIBRARIES, which the hardened runtime ignores
++        if(APPLE AND MSP_LINK_SAGE_PATCH)
++            target_link_libraries(z_generals PRIVATE sage_patch)
++        endif()
+     endif()
+     add_dependencies(z_generals generalsx_big)
+ endif()
+@@ -186,6 +191,11 @@ if(RTS_BUILD_GENERALS)
+     add_subdirectory(Generals)
+     if(TARGET sage_patch)
+         add_dependencies(g_generals sage_patch)
++        # MacSourcePorts: link SagePatch so it loads at launch (its __interpose table applies)
++        # instead of needing DYLD_INSERT_LIBRARIES, which the hardened runtime ignores
++        if(APPLE AND MSP_LINK_SAGE_PATCH)
++            target_link_libraries(g_generals PRIVATE sage_patch)
++        endif()
+     endif()
+     add_dependencies(g_generals generalsx_big)
+ endif()
+diff --git a/Core/Libraries/Source/Platform/MSPMacBundle.h b/Core/Libraries/Source/Platform/MSPMacBundle.h
+new file mode 100644
+index 000000000..0a4fdb45e
+--- /dev/null
++++ b/Core/Libraries/Source/Platform/MSPMacBundle.h
+@@ -0,0 +1,231 @@
++// MacSourcePorts: set up a macOS .app bundle's runtime environment from inside the
++// executable, in place of upstream's run.sh wrapper (hardened runtime ignores the DYLD_*
++// variables it relied on anyway). Every variable is only set when the user hasn't set it.
++//
++// - Vulkan: SDL loads the bundled loader (Frameworks/libvulkan.1.dylib), which finds MoltenVK
++//   through Resources/vulkan/icd.d/MoltenVK_icd.json
++// - DXVK: dxvk.conf, and the SDL3 WSI
++// - Fontconfig: the bundled fonts.conf
++// - game data: ~/Library/Application Support/Generals (and GeneralsZeroHour for Zero Hour),
++//   then upstream's ~/GeneralsX locations; the working directory becomes the data folder, and
++//   the bundled generalsx.big is copied into it as upstream's launcher does
++#pragma once
++
++#if defined(__APPLE__)
++#include <mach-o/dyld.h>
++#include <sys/stat.h>
++#include <dirent.h>
++#include <unistd.h>
++#include <climits>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++#include <SDL3/SDL.h>
++
++namespace msp
++{
++	inline bool PathExists(const std::string &path)
++	{
++		struct stat st;
++		return stat(path.c_str(), &st) == 0;
++	}
++
++	inline bool EndsWithNoCase(const char *name, const char *suffix)
++	{
++		size_t n = strlen(name), s = strlen(suffix);
++		return n >= s && strcasecmp(name + n - s, suffix) == 0;
++	}
++
++	// a folder with the game's .big archives (generalsx.big doesn't count: we put it there)
++	inline bool HasBigFiles(const std::string &dir)
++	{
++		DIR *d = opendir(dir.c_str());
++		if (!d) {
++			return false;
++		}
++		bool found = false;
++		while (struct dirent *e = readdir(d)) {
++			if (EndsWithNoCase(e->d_name, ".big") && strcasecmp(e->d_name, "generalsx.big") != 0) {
++				found = true;
++				break;
++			}
++		}
++		closedir(d);
++		return found;
++	}
++
++	inline std::string FirstWithBigFiles(const std::vector<std::string> &dirs)
++	{
++		for (const std::string &dir : dirs) {
++			if (HasBigFiles(dir)) {
++				return dir;
++			}
++		}
++		return std::string();
++	}
++
++	inline void SetDefaultEnv(const char *name, const std::string &value)
++	{
++		setenv(name, value.c_str(), 0);
++	}
++
++	inline bool CopyFileIfDifferent(const std::string &from, const std::string &to)
++	{
++		struct stat a, b;
++		if (stat(from.c_str(), &a) != 0) {
++			return false;
++		}
++		if (stat(to.c_str(), &b) == 0 && a.st_size == b.st_size && a.st_mtime <= b.st_mtime) {
++			return true;
++		}
++		FILE *in = fopen(from.c_str(), "rb");
++		if (!in) {
++			return false;
++		}
++		std::string tmp = to + ".msp-tmp";
++		FILE *out = fopen(tmp.c_str(), "wb");
++		if (!out) {
++			fclose(in);
++			return false;
++		}
++		char buf[65536];
++		size_t n;
++		bool ok = true;
++		while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
++			if (fwrite(buf, 1, n, out) != n) {
++				ok = false;
++				break;
++			}
++		}
++		fclose(in);
++		ok = (fclose(out) == 0) && ok;
++		if (!ok || rename(tmp.c_str(), to.c_str()) != 0) {
++			unlink(tmp.c_str());
++			return false;
++		}
++		return true;
++	}
++
++	// zeroHour: true in GeneralsXZH, false in GeneralsX
++	inline void SetupMacBundle(bool zeroHour, int argc, char *argv[])
++	{
++		char raw[PATH_MAX];
++		uint32_t size = sizeof(raw);
++		char exe[PATH_MAX];
++		if (_NSGetExecutablePath(raw, &size) != 0 || realpath(raw, exe) == nullptr) {
++			return;
++		}
++		std::string macosDir(exe);
++		macosDir.erase(macosDir.rfind('/'));
++		const std::string contents = macosDir + "/..";
++		const std::string resources = contents + "/Resources";
++		const std::string frameworks = contents + "/Frameworks";
++		// only inside an .app bundle
++		if (!PathExists(contents + "/Info.plist")) {
++			return;
++		}
++
++		// Vulkan loader + MoltenVK ICD
++		if (PathExists(frameworks + "/libvulkan.1.dylib")) {
++			SetDefaultEnv("SDL_VULKAN_LIBRARY", frameworks + "/libvulkan.1.dylib");
++		}
++		const std::string icd = resources + "/vulkan/icd.d/MoltenVK_icd.json";
++		if (PathExists(icd) && !getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) {
++			setenv("VK_DRIVER_FILES", icd.c_str(), 1);
++			setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
++		}
++
++		// DXVK
++		SetDefaultEnv("DXVK_WSI_DRIVER", "SDL3");
++		// MoltenVK can't compile DXVK's HUD shader
++		SetDefaultEnv("DXVK_HUD", "0");
++		if (PathExists(resources + "/dxvk.conf")) {
++			SetDefaultEnv("DXVK_CONFIG_FILE", resources + "/dxvk.conf");
++		}
++
++		// Fontconfig
++		if (PathExists(resources + "/fontconfig/fonts.conf")) {
++			SetDefaultEnv("FONTCONFIG_FILE", resources + "/fontconfig/fonts.conf");
++			SetDefaultEnv("FONTCONFIG_PATH", resources + "/fontconfig");
++		}
++		if (PathExists(resources + "/fonts")) {
++			SetDefaultEnv("GX_BUNDLE_FONTS", resources + "/fonts");
++		}
++
++		// game data
++		const char *home = getenv("HOME");
++		if (!home || !home[0]) {
++			return;
++		}
++		const std::string h(home);
++		const std::string appSupport = h + "/Library/Application Support";
++		const std::string generalsDir = appSupport + "/Generals";
++		const std::string zeroHourDir = appSupport + "/GeneralsZeroHour";
++		mkdir(generalsDir.c_str(), 0755);
++		if (zeroHour) {
++			mkdir(zeroHourDir.c_str(), 0755);
++		}
++
++		// base Generals (also used by Zero Hour, which falls back to a ZH_Generals folder
++		// inside its own data, as in Steam's layout, when this isn't set)
++		if (!getenv("CNC_GENERALS_PATH")) {
++			std::string found = FirstWithBigFiles({
++				generalsDir,
++				h + "/GeneralsX/Generals",
++				h + "/GeneralsX/data/Generals",
++			});
++			if (!found.empty()) {
++				setenv("CNC_GENERALS_PATH", found.c_str(), 1);
++			} else if (!zeroHour) {
++				setenv("CNC_GENERALS_PATH", generalsDir.c_str(), 1);
++			}
++		}
++		if (zeroHour && !getenv("CNC_GENERALS_ZH_PATH")) {
++			std::string found = FirstWithBigFiles({
++				zeroHourDir,
++				h + "/GeneralsX/GeneralsZH",
++				h + "/GeneralsX/GeneralsMD",
++				h + "/GeneralsX/data/GeneralsZH",
++			});
++			setenv("CNC_GENERALS_ZH_PATH", found.empty() ? zeroHourDir.c_str() : found.c_str(), 1);
++		}
++		if (!getenv("CNC_GENERALS_INSTALLPATH") && getenv("CNC_GENERALS_PATH")) {
++			setenv("CNC_GENERALS_INSTALLPATH", getenv("CNC_GENERALS_PATH"), 1);
++		}
++
++		const char *dataDir = getenv(zeroHour ? "CNC_GENERALS_ZH_PATH" : "CNC_GENERALS_PATH");
++		bool assetPathArg = false;
++		for (int i = 1; i < argc; ++i) {
++			if (strcasecmp(argv[i], "-assetPath") == 0) {
++				assetPathArg = true;
++			}
++		}
++		if (!assetPathArg && (!dataDir || !HasBigFiles(dataDir))) {
++			std::string message = std::string("Copy the ") +
++				(zeroHour ? "Command & Conquer Generals Zero Hour" : "Command & Conquer Generals") +
++				" game files (the folder with the .big files) into\n\n" +
++				(zeroHour ? zeroHourDir : generalsDir) + "\n\n";
++			if (zeroHour) {
++				message += "Zero Hour also needs the original Generals files, either in\n\n" + generalsDir +
++					"\n\nor in a ZH_Generals folder inside the Zero Hour folder.";
++			}
++			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
++				zeroHour ? "Zero Hour game files not found" : "Generals game files not found",
++				message.c_str(), nullptr);
++			exit(1);
++		}
++
++		// run from the data folder, with the GeneralsX extras archive next to the game's
++		if (chdir(dataDir) == 0 && PathExists(resources + "/generalsx.big")) {
++			const std::string target = std::string(dataDir) + "/generalsx.big";
++			if (CopyFileIfDifferent(resources + "/generalsx.big", target)) {
++				// loose copies of files generalsx.big now provides
++				unlink((std::string(dataDir) + "/Data/INI/FXListGeneralsX.ini").c_str());
++				unlink((std::string(dataDir) + "/Window/Menus/ExtrasMenu.wnd").c_str());
++			}
++		}
++	}
++} // namespace msp
++#endif
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+index deb0be2f1..a41a1ad4e 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+@@ -698,7 +698,11 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
+ 		D3D8Lib = LoadLibrary("D3D8.DLL");
+ #elif defined(__APPLE__)
+ 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.dylib (macOS)...\n");
+-		D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
++		// MacSourcePorts: the bundled copy in Frameworks first
++		D3D8Lib = LoadLibrary("@executable_path/../Frameworks/libdxvk_d3d8.dylib");
++		if (D3D8Lib == nullptr) {
++			D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
++		}
+ 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
+ 		if (D3D8Lib == nullptr) {
+ 			const char* error = dlerror();
+diff --git a/Generals/Code/Main/SDL3Main.cpp b/Generals/Code/Main/SDL3Main.cpp
+index 5b011c95c..94b6aac3c 100644
+--- a/Generals/Code/Main/SDL3Main.cpp
++++ b/Generals/Code/Main/SDL3Main.cpp
+@@ -37,6 +37,7 @@
+ #include <cstdio>
+ #include <unistd.h>   // _exit()
+ #include <glob.h>     // glob() for Vulkan ICD discovery
++#include "../../../Core/Libraries/Source/Platform/MSPMacBundle.h" // MacSourcePorts
+ 
+ // USER INCLUDES (match WinMain.cpp pattern)
+ #include "Lib/BaseType.h"
+@@ -240,6 +241,11 @@ int main(int argc, char* argv[])
+ 	__argc = argc;
+ 	__argv = argv;
+ 
++#if defined(__APPLE__) && !defined(SAGE_USE_WEBGPU)
++	// MacSourcePorts: bundle runtime environment and game data lookup
++	msp::SetupMacBundle(false, argc, argv);
++#endif
++
+ 	fprintf(stderr, "=================================================\n");
+ 	fprintf(stderr, " Command & Conquer Generals (Linux)\n");
+ 	fprintf(stderr, " SDL3 + DXVK Build\n");
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
+index 0e01a30ec..d53fff03a 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
+@@ -10,7 +10,7 @@
+ #include <cstdlib>
+ #include <algorithm>
+ #include <random>
+-#include <format>
++#include <cstdio>
+ #include <string>
+ 
+ #ifdef min
+@@ -71,7 +71,7 @@ std::string GetClientVersion() {
+ }
+ 
+ std::string GetUserAgent() {
+-    return std::format("GeneralsX/{} ({})", GetClientVersion(), NGMP_CLIENT_ID);
++    return "GeneralsX/" + GetClientVersion() + " (" NGMP_CLIENT_ID ")";
+ }
+ 
+ bool IsSSLEnabled() {
+@@ -309,16 +309,16 @@ void FetchMOTD() {
+ }
+ 
+ std::string GetAPIEndpoint(const char* szEndpoint) {
+-    return std::format("{}/env/{}/contract/" NGMP_CONTRACT_VERSION "/{}",
+-        GetServerRESTEndpoint(), GetServerEnv(), szEndpoint);
++    return std::string(GetServerRESTEndpoint()) + "/env/" + std::string(GetServerEnv()) +
++        "/contract/" NGMP_CONTRACT_VERSION "/" + szEndpoint;
+ }
+ 
+ std::string GetBrowserLoginURL(const std::string& gamecode) {
+-    return std::format("{}/login/?gamecode={}&v={}", GetWebPortalURL(), gamecode, GetClientVersion());
++    return std::string(GetWebPortalURL()) + "/login/?gamecode=" + gamecode + "&v=" + GetClientVersion();
+ }
+ 
+ std::string GetMatchViewURL(uint64_t matchId) {
+-    return std::format("{}/viewmatch?match={}", GetWebPortalURL(), matchId);
++    return std::string(GetWebPortalURL()) + "/viewmatch?match=" + std::to_string(matchId);
+ }
+ 
+ // GeneralsX @bugfix fbraz3 03/09/2026 Generate UUIDv4 fallback gamecode using OS entropy with CSPRNG validation
+@@ -363,12 +363,14 @@ std::string GenerateGamecode() {
+     // Set variant to RFC 4122 (10xx): clk_seq_hi_res [bits 6-7] = 10b
+     part2 = (part2 & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
+ 
+-    return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+-        static_cast<uint32_t>(part1 >> 32),
+-        static_cast<uint16_t>((part1 >> 16) & 0xFFFF),
+-        static_cast<uint16_t>(part1 & 0xFFFF),
+-        static_cast<uint16_t>(part2 >> 48),
+-        static_cast<uint64_t>(part2 & 0xFFFFFFFFFFFFULL));
++    char uuid[40];
++    snprintf(uuid, sizeof(uuid), "%08x-%04x-%04x-%04x-%012llx",
++        static_cast<unsigned>(part1 >> 32),
++        static_cast<unsigned>((part1 >> 16) & 0xFFFF),
++        static_cast<unsigned>(part1 & 0xFFFF),
++        static_cast<unsigned>(part2 >> 48),
++        static_cast<unsigned long long>(part2 & 0xFFFFFFFFFFFFULL));
++    return uuid;
+ }
+ 
+ std::string UnicodeToUTF8(const UnicodeString& ustr) {
+diff --git a/GeneralsMD/Code/Main/SDL3Main.cpp b/GeneralsMD/Code/Main/SDL3Main.cpp
+index 578b70397..9e1b05908 100644
+--- a/GeneralsMD/Code/Main/SDL3Main.cpp
++++ b/GeneralsMD/Code/Main/SDL3Main.cpp
+@@ -37,6 +37,7 @@
+ #include <cstdio>
+ #include <unistd.h>   // _exit()
+ #include <glob.h>     // glob() for Vulkan ICD discovery
++#include "../../../Core/Libraries/Source/Platform/MSPMacBundle.h" // MacSourcePorts
+ 
+ // USER INCLUDES (match WinMain.cpp pattern)
+ #include "Lib/BaseType.h"
+@@ -240,6 +241,11 @@ int main(int argc, char* argv[])
+ 	__argc = argc;
+ 	__argv = argv;
+ 
++#if defined(__APPLE__) && !defined(SAGE_USE_WEBGPU)
++	// MacSourcePorts: bundle runtime environment and game data lookup
++	msp::SetupMacBundle(true, argc, argv);
++#endif
++
+ 	fprintf(stderr, "=================================================\n");
+ 	fprintf(stderr, " Command & Conquer Generals: Zero Hour (Linux)\n");
+ 	fprintf(stderr, " SDL3 + DXVK Build\n");

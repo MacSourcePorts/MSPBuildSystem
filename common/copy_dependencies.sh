@@ -7,6 +7,14 @@ copy_libraries() {
     local lib_path="$1"
     local base_lib_path=$(basename "$lib_path")
 
+    # Walk each library's dependencies once. Without this, densely
+    # interlinked libraries (abseil's ~100 dylibs, pulled in by protobuf)
+    # get re-walked along every path to them, which never finishes.
+    case "$visited_libs" in
+        *"|$lib_path|"*) return ;;
+    esac
+    visited_libs="$visited_libs|$lib_path|"
+
     # Use otool to list linked libraries
     linked_libs=$(otool -L "$lib_path" | grep '@rpath' | awk '{print $1}')
 
@@ -172,6 +180,7 @@ fi
 install_name_tool -add_rpath @executable_path/../Frameworks "$input_file"
 
 # Start the recursive copying process from the input file
+visited_libs=""
 copy_libraries "$input_file"
 
 # the app must load the libraries in its bundle, never the ones in /usr/local

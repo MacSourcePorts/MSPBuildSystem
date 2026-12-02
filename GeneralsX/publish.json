@@ -1,0 +1,12 @@
+[
+    {
+        "filenameGlob": "GeneralsX-*.dmg",
+        "sourcePortStub": "generalsx",
+        "buildType": 1
+    },
+    {
+        "filenameGlob": "GeneralsXZH-*.dmg",
+        "sourcePortStub": "generalsxzh",
+        "buildType": 1
+    }
+]
