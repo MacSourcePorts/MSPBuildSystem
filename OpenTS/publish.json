@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenTS-*.dmg",
+        "sourcePortStub": "OpenTS",
+        "buildType": 1
+    }
+]

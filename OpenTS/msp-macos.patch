@@ -1,0 +1,183 @@
+diff --git a/code/CMakeLists.txt b/code/CMakeLists.txt
+index 5cbe0de..60d3ddc 100644
+--- a/code/CMakeLists.txt
++++ b/code/CMakeLists.txt
+@@ -351,7 +351,6 @@ if(APPLE AND OPENTS_EXPERIMENTAL_NONWIN32)
+ 
+     add_library(opents_portwindow STATIC "${CMAKE_CURRENT_SOURCE_DIR}/port/portwindow/port_window.mm")
+     set_target_properties(opents_portwindow PROPERTIES
+-        OSX_ARCHITECTURES "arm64"
+         CXX_STANDARD 20
+     )
+     # ARC is required for the __bridge_retained / __bridge_transfer ownership
+diff --git a/code/port/portwindow/port_window.mm b/code/port/portwindow/port_window.mm
+index 4383e6d..310b401 100644
+--- a/code/port/portwindow/port_window.mm
++++ b/code/port/portwindow/port_window.mm
+@@ -1116,6 +1116,20 @@ static void Opents_Process_Event(NSApplication * app, NSEvent * event)
+ 		}
+ 	}
+ 
++	/*
++	**	Mac Source Ports: plain key presses stop here. The engine has already
++	**	taken them (and makes its own WM_CHAR), and passed on to AppKit they
++	**	travel up the responder chain to NSWindow, where Escape is
++	**	cancelOperation: -- which takes a full-screen window out of full
++	**	screen -- and every other unhandled key beeps. Command combinations
++	**	still go through, for the system's key equivalents.
++	*/
++	const NSEventType type = [event type];
++	if ((type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
++	    && ([event modifierFlags] & NSEventModifierFlagCommand) == 0) {
++		return;
++	}
++
+ 	// Still hand the event to AppKit: it owns the window's own state (key
+ 	// window, mouse location, cursor rectangles) and the engine's drawing
+ 	// depends on that staying current.
+diff --git a/code/port/shim/float.h b/code/port/shim/float.h
+index e63afe2..6333afc 100644
+--- a/code/port/shim/float.h
++++ b/code/port/shim/float.h
+@@ -5,7 +5,9 @@
+ #if !defined(OPENTS_EXPERIMENTAL_NONWIN32)
+ #error "code/port/shim/float.h may only be included under OPENTS_EXPERIMENTAL_NONWIN32"
+ #endif
+-#include <cfloat>
++/* include_next, not <cfloat>: libc++'s <cfloat> includes <float.h>, which
++ * would find this shim again and trip libc++'s header-order check. */
++#include_next <float.h>
+ 
+ #ifndef _MCW_PC
+ #define _MCW_PC    0x00030000
+diff --git a/code/port/shim/intrin.h b/code/port/shim/intrin.h
+index 5794944..268daed 100644
+--- a/code/port/shim/intrin.h
++++ b/code/port/shim/intrin.h
+@@ -20,7 +20,14 @@
+ #define MemoryBarrier()        __atomic_thread_fence(__ATOMIC_SEQ_CST)
+ 
+ static inline void __nop(void)     { __asm__ volatile("nop"); }
++#if defined(__x86_64__) || defined(__i386__)
++/* clang provides _mm_pause, __rdtsc, __cpuid and __cpuidex itself on x86
++ * (the last two under -fms-extensions), so only the declarations are needed. */
++#include <immintrin.h>
++#include <x86intrin.h>
++#else
+ static inline void _mm_pause(void) { __asm__ volatile("yield"); }
++#endif
+ 
+ #if defined(__aarch64__)
+ static inline uint64_t __rdtsc(void) {
+@@ -29,11 +36,7 @@ static inline uint64_t __rdtsc(void) {
+     return val;
+ }
+ #elif defined(__x86_64__)
+-static inline uint64_t __rdtsc(void) {
+-    uint32_t lo, hi;
+-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+-    return ((uint64_t)hi << 32) | lo;
+-}
++/* __rdtsc comes from <x86intrin.h> */
+ #else
+ static inline uint64_t __rdtsc(void) { return 0; }
+ #endif
+@@ -60,7 +63,22 @@ static inline long long __opents_InterlockedExchangeAdd64(long long volatile *a,
+ 
+ /* __cpuid / __cpuidex: query CPUID. On Apple Silicon this is meaningless, so
+  * fill with zeros (the engine only reads leaf 1 features on x86). */
++#if defined(__x86_64__) || defined(__i386__)
++/* The real CPUID, through clang's <cpuid.h>. Its __cpuid is a five-argument
++ * macro, so the MSVC-shaped function gets a name of its own. */
++#include <cpuid.h>
++#undef __cpuid
++static inline void __opents_cpuidex(int a[4], int level, int ecx) {
++    unsigned int r[4];
++    __cpuid_count(level, ecx, r[0], r[1], r[2], r[3]);
++    a[0] = (int)r[0]; a[1] = (int)r[1]; a[2] = (int)r[2]; a[3] = (int)r[3];
++}
++static inline void __opents_cpuid(int a[4], int level) { __opents_cpuidex(a, level, 0); }
++#define __cpuid __opents_cpuid
++#define __cpuidex __opents_cpuidex
++#else
+ static inline void __cpuid(int a[4], int /*level*/) { a[0] = a[1] = a[2] = a[3] = 0; }
+ static inline void __cpuidex(int a[4], int /*level*/, int /*ecx*/) { a[0] = a[1] = a[2] = a[3] = 0; }
++#endif
+ 
+ #endif /* __INTRIN_SHIM_H */
+diff --git a/tools/macos-app/SUN.INI b/tools/macos-app/SUN.INI
+index 6d621e8..fa4192f 100644
+--- a/tools/macos-app/SUN.INI
++++ b/tools/macos-app/SUN.INI
+@@ -1,5 +1,5 @@
+ ; OpenTS.app -- default settings, copied to
+-; ~/Library/Application Support/OpenTS/SUN.INI on first launch.
++; ~/Library/Application Support/TiberianSun/SUN.INI on first launch.
+ ;
+ ; The engine reads SUN.INI through its file layer, which resolves it in the user
+ ; directory rather than beside the executable, so this template is what a fresh
+diff --git a/tools/macos-app/launcher.m b/tools/macos-app/launcher.m
+index 14e2875..b6e8dea 100644
+--- a/tools/macos-app/launcher.m
++++ b/tools/macos-app/launcher.m
+@@ -60,7 +60,12 @@
+ ];
+ 
+ static NSString * const kDataDirKey = @"DataDirectoryBookmark";
+-static NSString * const kAppSupportFolder = @"OpenTS";
++/*
++ * Mac Source Ports: the folder is named for the game, not the port, so every
++ * Tiberian Sun port shares it. The game files can go here as well; when they
++ * do, no folder needs to be chosen.
++ */
++static NSString * const kAppSupportFolder = @"TiberianSun";
+ 
+ 
+ #pragma mark - Small helpers
+@@ -291,7 +296,8 @@ static void Remember_Data_Directory(NSString * path)
+ 	[panel setCanCreateDirectories:NO];
+ 	[panel setPrompt:@"Select"];
+ 	[panel setMessage:@"Where are your Tiberian Sun game files?\n\n"
+-					  "Select the folder that contains TIBSUN.MIX."];
++					  "Select the folder that contains TIBSUN.MIX, or quit and copy the game "
++					  "files to ~/Library/Application Support/TiberianSun."];
+ 
+ 	NSString * const desktop = NSSearchPathForDirectoriesInDomains(
+ 			NSDesktopDirectory, NSUserDomainMask, YES).firstObject;
+@@ -479,7 +485,26 @@ int main(int argc, const char * argv[])
+ 			return(0);
+ 		}
+ 
+-		NSString * data_directory = override.length > 0 ? override : Remembered_Data_Directory();
++		/*
++		 * Mac Source Ports: game files copied into Application Support/TiberianSun
++		 * are used ahead of any remembered folder, and are not remembered
++		 * themselves, so taking them out falls back to the picker.
++		 */
++		NSString * data_directory = nil;
++		BOOL from_app_support = NO;
++
++		if (override.length > 0) {
++			data_directory = override;
++		} else {
++			NSString * const app_support = User_Directory();
++
++			if (Missing_Files_Report(app_support) == nil && !Folders_With_Unquotable_Path(app_support)) {
++				data_directory = app_support;
++				from_app_support = YES;
++			} else {
++				data_directory = Remembered_Data_Directory();
++			}
++		}
+ 
+ 		while (YES) {
+ 			if (data_directory == nil) {
+@@ -522,7 +547,7 @@ int main(int argc, const char * argv[])
+ 			data_directory = nil;
+ 		}
+ 
+-		if (override.length == 0) {
++		if (override.length == 0 && !from_app_support) {
+ 			Remember_Data_Directory(data_directory);
+ 		}
+ 
