@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Enemy Nations-*.dmg",
+        "sourcePortStub": "EnemyNationsRevival",
+        "buildType": 1
+    }
+]
