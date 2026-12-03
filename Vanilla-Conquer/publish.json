@@ -1,0 +1,12 @@
+[
+    {
+        "filenameGlob": "VanillaTD-*.dmg",
+        "sourcePortStub": "vanillatd",
+        "buildType": 1
+    },
+    {
+        "filenameGlob": "VanillaRA-*.dmg",
+        "sourcePortStub": "vanillara",
+        "buildType": 1
+    }
+]

@@ -1,0 +1,218 @@
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index eada872..160404a 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -145,6 +145,9 @@ if(DDRAW)
+     list(APPEND VANILLA_LIBS ddraw)
+ elseif(SDL2)
+     list(APPEND COMMONV_SRC video_sdl2.cpp wwkeyboard_sdl2.cpp)
++    if(APPLE)
++        list(APPEND COMMONV_SRC msp_macos.cpp)
++    endif()
+ elseif(SDL1)
+     list(APPEND COMMONV_SRC video_sdl1.cpp wwkeyboard_sdl1.cpp)
+ else()
+diff --git a/common/msp_macos.cpp b/common/msp_macos.cpp
+new file mode 100644
+index 0000000..fd0ae28
+--- /dev/null
++++ b/common/msp_macos.cpp
+@@ -0,0 +1,92 @@
++// Mac Source Ports: finding the game files on macOS.
++#include "msp_macos.h"
++
++#ifdef __APPLE__
++#include "ccfile.h"
++#include "paths.h"
++#include <SDL.h>
++#include <cstdlib>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace
++{
++    bool Path_Exists(const std::string& path)
++    {
++        struct stat st;
++        return lstat(path.c_str(), &st) == 0;
++    }
++
++    // The Ultimate Collection's Red Alert has the four discs' MAIN.MIX files as
++    // MAIN1.MIX (Allied), MAIN2.MIX (Soviet), MAIN3.MIX (Counterstrike) and
++    // MAIN4.MIX (Aftermath). The game looks for each disc's MAIN.MIX in a folder
++    // named for the disc, so link each one into its folder.
++    void Link_Red_Alert_Discs(const std::string& dir)
++    {
++        static const char* folders[] = {"allied", "soviet", "counterstrike", "aftermath"};
++
++        for (int i = 0; i < 4; ++i) {
++            std::string mix = "MAIN" + std::to_string(i + 1) + ".MIX";
++
++            if (!Path_Exists(dir + "/" + mix) || Path_Exists(dir + "/" + folders[i])) {
++                continue;
++            }
++
++            std::string folder = dir + "/" + folders[i];
++
++            if (mkdir(folder.c_str(), 0755) == 0) {
++                std::string target = "../" + mix;
++                symlink(target.c_str(), (folder + "/MAIN.MIX").c_str());
++            }
++        }
++    }
++} // namespace
++
++void MSP_Check_Game_Data(const char* game_name, const char* mix_name, bool red_alert)
++{
++    std::string user_dir = Paths.User_Path();
++
++    if (red_alert) {
++        Link_Red_Alert_Discs(user_dir);
++
++        std::string data_dir = Paths.Data_Path();
++        if (data_dir != user_dir) {
++            Link_Red_Alert_Discs(data_dir);
++        }
++    }
++
++    if (CCFileClass(mix_name).Is_Available()) {
++        return;
++    }
++
++    std::string message = std::string("Copy the ") + game_name
++                          + " game files (the folder with " + mix_name + " in it) into\n\n" + user_dir
++                          + "\n\nThe Steam / EA app version (The Ultimate Collection) and the original "
++                            "CD-ROM and freeware releases are supported.";
++
++    const SDL_MessageBoxButtonData buttons[] = {
++        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit"},
++        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Show Folder"},
++    };
++    std::string title = std::string(game_name) + " game files not found";
++    SDL_MessageBoxData data = {SDL_MESSAGEBOX_ERROR,
++                               nullptr,
++                               title.c_str(),
++                               message.c_str(),
++                               SDL_arraysize(buttons),
++                               buttons,
++                               nullptr};
++    int button = 0;
++
++    if (SDL_ShowMessageBox(&data, &button) == 0 && button == 1) {
++        std::string url = "file://";
++        for (char c : user_dir) {
++            url += c == ' ' ? std::string("%20") : std::string(1, c);
++        }
++        SDL_OpenURL(url.c_str());
++    }
++
++    exit(EXIT_FAILURE);
++}
++#endif
+diff --git a/common/msp_macos.h b/common/msp_macos.h
+new file mode 100644
+index 0000000..8134259
+--- /dev/null
++++ b/common/msp_macos.h
+@@ -0,0 +1,19 @@
++// Mac Source Ports: finding the game files on macOS.
++#ifndef COMMON_MSP_MACOS_H
++#define COMMON_MSP_MACOS_H
++
++#ifdef __APPLE__
++/**
++ * @brief Make sure the game files can be found, or tell the player where to put them and quit.
++ *
++ * @param game_name   the game's name, for the dialog.
++ * @param mix_name    a MIX file every copy of the game has, at the top level of its folder.
++ * @param red_alert   set up Red Alert's disc folders (allied, soviet, counterstrike,
++ *                    aftermath) for a copy of The Ultimate Collection (Steam, EA app),
++ *                    which has MAIN1.MIX to MAIN4.MIX in one folder in place of a
++ *                    MAIN.MIX per disc.
++ */
++void MSP_Check_Game_Data(const char* game_name, const char* mix_name, bool red_alert);
++#endif
++
++#endif /* COMMON_MSP_MACOS_H */
+diff --git a/common/paths_posix.cpp b/common/paths_posix.cpp
+index 195e6f4..2dabf31 100644
+--- a/common/paths_posix.cpp
++++ b/common/paths_posix.cpp
+@@ -198,14 +198,26 @@ const char* PathsClass::User_Path()
+ {
+     if (UserPath.empty()) {
+ #ifdef __APPLE__
+-        UserPath = User_Home() + "/Library/Application Support/Vanilla-Conquer";
++        // Mac Source Ports: a folder named for the game, which holds the
++        // game files as well as settings and saves
++        if (Suffix == "vanillatd") {
++            UserPath = User_Home() + "/Library/Application Support/CommandAndConquer";
++        } else if (Suffix == "vanillara") {
++            UserPath = User_Home() + "/Library/Application Support/RedAlert";
++        } else {
++            UserPath = User_Home() + "/Library/Application Support/Vanilla-Conquer";
++
++            if (!Suffix.empty()) {
++                UserPath += SEP + Suffix;
++            }
++        }
+ #else
+         UserPath = Get_Posix_Default("XDG_CONFIG_HOME", ".config") + "/vanilla-conquer";
+-#endif
+ 
+         if (!Suffix.empty()) {
+             UserPath += SEP + Suffix;
+         }
++#endif
+ 
+         Create_Directory(UserPath.c_str());
+     }
+diff --git a/redalert/startup.cpp b/redalert/startup.cpp
+index 0c4320a..74bece6 100644
+--- a/redalert/startup.cpp
++++ b/redalert/startup.cpp
+@@ -38,6 +38,9 @@
+ #include "language.h"
+ #include "settings.h"
+ #include "common/paths.h"
++#if defined(__APPLE__) && defined(SDL2_BUILD)
++#include "common/msp_macos.h"
++#endif
+ #include "common/utfargs.h"
+ 
+ extern char RedAlertINI[_MAX_PATH];
+@@ -291,6 +294,9 @@ int main(int argc, char* argv[])
+     */
+     Paths.Init("vanillara", CONFIG_FILE_NAME, "REDALERT.MIX", args.ArgV[0]);
+     CDFileClass::Refresh_Search_Drives();
++#if defined(__APPLE__) && defined(SDL2_BUILD)
++    MSP_Check_Game_Data("Red Alert", "REDALERT.MIX", true);
++#endif
+ 
+     if (Parse_Command_Line(args.ArgC, args.ArgV)) {
+ 
+diff --git a/tiberiandawn/startup.cpp b/tiberiandawn/startup.cpp
+index 8536cc9..eff0d6e 100644
+--- a/tiberiandawn/startup.cpp
++++ b/tiberiandawn/startup.cpp
+@@ -37,6 +37,9 @@
+ #include "function.h"
+ #include "common/ini.h"
+ #include "common/paths.h"
++#if defined(__APPLE__) && defined(SDL2_BUILD)
++#include "common/msp_macos.h"
++#endif
+ #include "common/utfargs.h"
+ #include "settings.h"
+ 
+@@ -225,6 +228,9 @@ int main(int argc, char** argv)
+     */
+     Paths.Init("vanillatd", "CONQUER.INI", "CONQUER.MIX", args.ArgV[0]);
+     CDFileClass::Refresh_Search_Drives();
++#if defined(__APPLE__) && defined(SDL2_BUILD)
++    MSP_Check_Game_Data("Command & Conquer", "CONQUER.MIX", false);
++#endif
+ 
+     if (Parse_Command_Line(args.ArgC, args.ArgV)) {
+ 
