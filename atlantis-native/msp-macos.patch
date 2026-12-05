@@ -1,0 +1,65 @@
+diff --git a/crates/atlantis-app/src/desktop.rs b/crates/atlantis-app/src/desktop.rs
+index fb208de..f095521 100644
+--- a/crates/atlantis-app/src/desktop.rs
++++ b/crates/atlantis-app/src/desktop.rs
+@@ -741,7 +741,7 @@ pub fn first_start() -> Option<FirstStart> {
+     if !offered {
+         loop {
+             match ask(
+-                setup::WELCOME,
++                &setup::welcome(),
+                 "Choose the game folder",
+                 "How to get the game",
+                 "Quit",
+diff --git a/crates/atlantis-app/src/setup.rs b/crates/atlantis-app/src/setup.rs
+index 2d153f2..4033b9f 100644
+--- a/crates/atlantis-app/src/setup.rs
++++ b/crates/atlantis-app/src/setup.rs
+@@ -96,6 +96,29 @@ with DATAS.cab), the folder holding the DVD's image (.iso), or the folder where
+ installed.\n\n\
+ Atlantis Native only reads these files and never changes them.";
+ 
++/// Mac Source Ports: the folders of ~/Library/Application Support where
++/// the games' files are looked for at start-up, one per game.
++pub const MAC_APP_SUPPORT_FOLDERS: [&str; 5] = [
++    "Atlantis",
++    "Atlantis2",
++    "Atlantis3",
++    "AtlantisEvolution",
++    "SecretsOfAtlantis",
++];
++
++/// [`WELCOME`], with the Application Support folders on macOS.
++pub fn welcome() -> String {
++    if cfg!(target_os = "macos") {
++        format!(
++            "{WELCOME}\n\nOr put each game's files in its own folder of \
++~/Library/Application Support ({}) and start Atlantis Native again: it finds them there.",
++            MAC_APP_SUPPORT_FOLDERS.join(", ")
++        )
++    } else {
++        WELCOME.to_string()
++    }
++}
++
+ /// Case-insensitive lookup of a file in a folder.
+ fn has_file(dir: &Path, name: &str) -> bool {
+     std::fs::read_dir(dir).is_ok_and(|entries| {
+@@ -542,6 +565,17 @@ pub fn candidate_folders() -> Vec<PathBuf> {
+     }
+     #[cfg(target_os = "macos")]
+     {
++        // Mac Source Ports: each game's files in its own folder of
++        // ~/Library/Application Support (MAC_APP_SUPPORT_FOLDERS).
++        if let Some(home) = std::env::var_os("HOME") {
++            let support = Path::new(&home).join("Library").join("Application Support");
++            for name in MAC_APP_SUPPORT_FOLDERS {
++                let dir = support.join(name);
++                if dir.is_dir() {
++                    out.push(dir);
++                }
++            }
++        }
+         push_matching(&mut out, Path::new("/Applications"), "atlantis");
+         if let Some(home) = std::env::var_os("HOME") {
+             push_matching(&mut out, &Path::new(&home).join("Applications"), "atlantis");
