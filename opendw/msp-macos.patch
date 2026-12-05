@@ -1,0 +1,131 @@
+diff --git a/src/fe/CMakeLists.txt b/src/fe/CMakeLists.txt
+index 7791de8..6bac576 100644
+--- a/src/fe/CMakeLists.txt
++++ b/src/fe/CMakeLists.txt
+@@ -14,6 +14,7 @@ list(APPEND LINK_LIBRARIES ${SDL2_LIBRARIES})
+ 
+ target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/src/lib ${INC_DIRS})
+ target_link_libraries(${TARGET_NAME} PRIVATE dragon ${LINK_LIBRARIES})
++target_compile_definitions(${TARGET_NAME} PRIVATE OPENDW_SDL)
+ 
+ # Also build ndragon (OpenDW without any video driver)
+ add_executable(ndragon main.c vga_null.c)
+diff --git a/src/fe/main.c b/src/fe/main.c
+index de54662..e3f85f7 100644
+--- a/src/fe/main.c
++++ b/src/fe/main.c
+@@ -16,6 +16,43 @@
+ 
+ #include <stdio.h>
+ 
++#if defined(__APPLE__) && defined(OPENDW_SDL)
++/* MacSourcePorts: the game files (dragon.com, data1, data2) live in
++ * ~/Library/Application Support/DragonWars -- the game writes back into
++ * data1 and dragon.com, so they can't be in the app bundle. */
++#include <stdlib.h>
++#include <unistd.h>
++#include <SDL.h>
++#define MSP_DATA_DIR_NAME "DragonWars"
++static char msp_data_dir[1024] = "";
++
++static void
++msp_enter_data_dir(void)
++{
++  char *pref = SDL_GetPrefPath("", MSP_DATA_DIR_NAME); /* creates it */
++  if (pref == NULL)
++    return;
++  snprintf(msp_data_dir, sizeof(msp_data_dir), "%s", pref);
++  SDL_free(pref);
++  if (chdir(msp_data_dir) != 0)
++    perror(msp_data_dir);
++}
++
++static void
++msp_missing_files(void)
++{
++  char msg[2048];
++  snprintf(msg, sizeof(msg),
++    "OpenDW needs the files from the DOS version of Dragon Wars:\n\n"
++    "DRAGON.COM, DATA1 and DATA2\n\n"
++    "Copy them into:\n%s\n\n"
++    "(In the GOG.com version, DATA1 is in __support/save/DRAGON and the "
++    "others are in DRAGON.)", msp_data_dir);
++  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dragon Wars files not found",
++    msg, NULL);
++}
++#endif
++
+ #include "engine.h"
+ #include "offsets.h"
+ #include "resource.h"
+@@ -123,7 +160,13 @@ check_files(void)
+ int
+ main(int argc, char *argv[])
+ {
++#if defined(__APPLE__) && defined(OPENDW_SDL)
++  msp_enter_data_dir();
++#endif
+   if (check_files() == 0) {
++#if defined(__APPLE__) && defined(OPENDW_SDL)
++    msp_missing_files();
++#endif
+     return -1;
+   }
+ 
+diff --git a/src/fe/vga_sdl.c b/src/fe/vga_sdl.c
+index 0b889cb..f1985b0 100644
+--- a/src/fe/vga_sdl.c
++++ b/src/fe/vga_sdl.c
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+ #include <SDL.h>
+ 
+@@ -143,6 +144,9 @@ display_start(int game_width, int game_height)
+     return -1;
+   }
+ 
++  /* MacSourcePorts: keep the 320x200 picture's shape when resized */
++  SDL_RenderSetLogicalSize(renderer, game_width, game_height);
++
+   if ((surface = SDL_CreateRGBSurface(SDL_SWSURFACE, game_width, game_height,
+        8 /* bpp */, /* RGBA masks */ 0, 0, 0, 0)) == NULL) {
+     fprintf(stderr, "8 bit surface could not be created. SDL Error: %s\n",
+@@ -195,6 +199,9 @@ void waitkey()
+     SDL_WaitEvent(&event);
+     switch (event.type) {
+     case SDL_QUIT:
++      /* MacSourcePorts: close the window / Cmd-Q quits */
++      display_end();
++      exit(0);
+     case SDL_KEYDOWN:
+       done = 1;
+       break;
+@@ -225,6 +232,11 @@ static uint16_t get_key()
+ 
+ 
+   while (SDL_PollEvent(&e)) {
++    if (e.type == SDL_QUIT) {
++      /* MacSourcePorts: close the window / Cmd-Q quits */
++      display_end();
++      exit(0);
++    }
+     if (e.type == SDL_KEYDOWN) {
+       const SDL_KeyboardEvent *ke = &e.key;
+       const SDL_Keysym *ksym = &ke->keysym;
+@@ -307,8 +319,10 @@ static int poll_events()
+   while (SDL_PollEvent(&e) != 0) {
+     switch (e.type) {
+     case SDL_QUIT:
+-      should_exit = 1;
+-      break;
++      /* MacSourcePorts: close the window / Cmd-Q quits (nothing checks
++       * vga_poll_events' result yet) */
++      display_end();
++      exit(0);
+     case SDL_KEYDOWN:
+       handle_key(&e);
+       break;

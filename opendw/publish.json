@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenDW-*.dmg",
+        "sourcePortStub": "opendw",
+        "buildType": 1
+    }
+]
