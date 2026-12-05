@@ -263,23 +263,6 @@ index 000000000..0a4fdb45e
 +	}
 +} // namespace msp
 +#endif
-diff --git a/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
-index deb0be2f1..a41a1ad4e 100644
---- a/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
-+++ b/Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
-@@ -698,7 +698,11 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
- 		D3D8Lib = LoadLibrary("D3D8.DLL");
- #elif defined(__APPLE__)
- 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.dylib (macOS)...\n");
--		D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
-+		// MacSourcePorts: the bundled copy in Frameworks first
-+		D3D8Lib = LoadLibrary("@executable_path/../Frameworks/libdxvk_d3d8.dylib");
-+		if (D3D8Lib == nullptr) {
-+			D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
-+		}
- 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
- 		if (D3D8Lib == nullptr) {
- 			const char* error = dlerror();
 diff --git a/Generals/Code/Main/SDL3Main.cpp b/Generals/Code/Main/SDL3Main.cpp
 index 5b011c95c..94b6aac3c 100644
 --- a/Generals/Code/Main/SDL3Main.cpp

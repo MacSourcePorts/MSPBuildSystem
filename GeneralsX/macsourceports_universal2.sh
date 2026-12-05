@@ -32,7 +32,7 @@ cd ../../${PROJECT_NAME}
 
 # macOS changes -- see the patch: the app sets up its own environment
 # (Vulkan loader and MoltenVK ICD, DXVK, fontconfig, game data paths) in
-# place of upstream's run.sh wrapper and loads DXVK from Frameworks; game data
+# place of upstream's run.sh wrapper (DXVK is found in Frameworks); game data
 # is looked for in ~/Library/Application Support/Generals and
 # .../GeneralsZeroHour (then upstream's ~/GeneralsX folders); SagePatch is
 # linked rather than DYLD_INSERT_LIBRARIES'd; std::format (needs macOS 13.3
