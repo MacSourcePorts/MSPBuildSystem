@@ -1,0 +1,93 @@
+diff --git a/src/app/Program.cpp b/src/app/Program.cpp
+index eff07df..f528ec0 100644
+--- a/src/app/Program.cpp
++++ b/src/app/Program.cpp
+@@ -73,6 +73,9 @@
+ 
+ #define SDL_MAIN_HANDLED
+ 
++#if defined(__APPLE__)
++#include <SDL3/SDL.h>
++#endif
+ #include <algorithm>
+ #include <cstdlib>
+ #include <format>
+@@ -162,6 +165,13 @@ int main(int argc, char** argv)
+     if (data == nullptr)
+     {
+         Console::Error().WriteLine("MDK data not found: install MDK (GOG/Steam), put this folder in it, set MDK_DATA_DIR, or name it as mdk in mdk_paths.cfg next to the program.");
++#if defined(__APPLE__)
++        SDL_Init(SDL_INIT_VIDEO);
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MDK data not found",
++            "Copy the folders of your installed MDK (GOG or Steam) - TRAVERSE, MISC, FALL3D and STREAM - "
++            "into ~/Library/Application Support/MDK and start the game again.", nullptr);
++        SDL_Quit();
++#endif
+         return 1;
+     }
+ 
+diff --git a/src/formats/MdkData.cpp b/src/formats/MdkData.cpp
+index 771c0b7..44fc2d4 100644
+--- a/src/formats/MdkData.cpp
++++ b/src/formats/MdkData.cpp
+@@ -3,6 +3,7 @@
+ #include <filesystem>
+ 
+ #include "core/Files.h"
++#include "core/SpecialFolder.h"
+ #include "formats/CaseInsensitivePath.h"
+ #include "formats/LocalPaths.h"
+ 
+@@ -17,6 +18,16 @@ namespace Mdk::Formats
+             candidates.push_back(*env);
+         }
+ 
++#if defined(__APPLE__)
++        // Mac Source Ports: the game's folders (TRAVERSE, MISC...) in
++        // ~/Library/Application Support/MDK.
++        auto support = Environment::GetFolderPath(Environment::SpecialFolder::LocalApplicationData);
++        if (!support.empty())
++        {
++            candidates.push_back(Path::Combine(support, "MDK"));
++        }
++#endif
++
+         auto local = LocalPaths::Get(LocalPaths::Game);
+         if (!local.empty())
+         {
+@@ -24,6 +35,9 @@ namespace Mdk::Formats
+         }
+ 
+         // The project folder placed within the MDK folder: walk up from the executable.
++        // Not in the Mac app: the folders above the bundle (Documents, Downloads...) are
++        // behind privacy prompts, and the bundle is never inside an MDK installation.
++#if !defined(__APPLE__)
+         auto base = Path::BaseDirectory();
+         auto dir = std::filesystem::path(std::u8string(base.begin(), base.end()));
+         if (!dir.has_filename())
+@@ -43,6 +57,7 @@ namespace Mdk::Formats
+ 
+             dir = parent;
+         }
++#endif
+ 
+         candidates.emplace_back("C:/GOG Games/MDK");
+         candidates.emplace_back("C:/Program Files (x86)/GOG Galaxy/Games/MDK");
+diff --git a/src/game/flow/Game.cpp b/src/game/flow/Game.cpp
+index 8140d56..5c45ca5 100644
+--- a/src/game/flow/Game.cpp
++++ b/src/game/flow/Game.cpp
+@@ -678,6 +678,13 @@ namespace Mdk::Game::Flow
+ 
+     std::string Game::UserFolder()
+     {
++#if defined(__APPLE__)
++        // Mac Source Ports: settings, saves and mods in ~/Library/Application Support/MDK,
++        // never beside the program (inside the signed app bundle).
++        auto support = Path::Combine(Environment::GetFolderPath(Environment::SpecialFolder::LocalApplicationData), "MDK");
++        Directory::CreateDirectory(support);
++        return Path::GetFullPath(support);
++#endif
+         auto folder = UserFolders::Choose(Path::BaseDirectory(), UserFolders::Personal());
+         if (folder != Path::BaseDirectory())
+         {

@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "mdk-sdl-*.dmg",
+        "sourcePortStub": "mdk-sdl",
+        "buildType": 1
+    }
+]
