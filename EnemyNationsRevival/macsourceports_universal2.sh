@@ -52,8 +52,12 @@ DATA_DIR="${EXTERN_DIR}/data-${APP_VERSION}"
 mkdir -p "${EXTERN_DIR}"
 if [ ! -f "${DATA_DIR}/data/manifest.txt" ]; then
 	if [ ! -f "${EXTERN_DIR}/${DATA_ZIP}" ]; then
-		curl -fL -o "${EXTERN_DIR}/${DATA_ZIP}.part" \
-			"https://github.com/EnemyV/EnemyNationsRevival/releases/download/${APP_VERSION}/${DATA_ZIP}" || exit 1
+		# asset names vary (3.00.017 added the commit: ...-mac-arm64-1e7adf3f.zip),
+		# so ask the release for its macOS zip
+		DATA_URL=$(curl -fsSL "https://api.github.com/repos/EnemyV/EnemyNationsRevival/releases/tags/${APP_VERSION}" | \
+			python3 -I -c 'import json,re,sys; v=sys.argv[1]; print(next((a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if re.fullmatch(r"EnemyNations-"+re.escape(v)+r"-mac-arm64(-[0-9a-f]+)?\.zip",a["name"])),""))' "${APP_VERSION}")
+		[ -n "${DATA_URL}" ] || { echo "no macOS zip in the ${APP_VERSION} release"; exit 1; }
+		curl -fsSL -C - --retry 20 --retry-all-errors --retry-delay 10 -o "${EXTERN_DIR}/${DATA_ZIP}.part" "${DATA_URL}" || exit 1
 		mv "${EXTERN_DIR}/${DATA_ZIP}.part" "${EXTERN_DIR}/${DATA_ZIP}"
 	fi
 	rm -rf "${DATA_DIR}" "${DATA_DIR}.part"

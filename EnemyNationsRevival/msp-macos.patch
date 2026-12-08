@@ -1,8 +1,8 @@
 diff --git a/enations_latest/src/CMakeLists.txt b/enations_latest/src/CMakeLists.txt
-index 71e8a5b7..ccabd76e 100644
+index a9ea84a8..d466e354 100644
 --- a/enations_latest/src/CMakeLists.txt
 +++ b/enations_latest/src/CMakeLists.txt
-@@ -648,7 +648,9 @@ add_custom_command(TARGET enations POST_BUILD
+@@ -677,7 +677,9 @@ add_custom_command(TARGET enations POST_BUILD
  # step you have to remember is a step that gets skipped. The script below repairs the link
  # from a real SDL2 set and FATALs if it cannot — never a silent shim-linked binary.
  # Override the donor with -DEN_MAC_SDL2_DONOR_DIR=<dir> (default: the repo's run dir).
@@ -10,9 +10,9 @@ index 71e8a5b7..ccabd76e 100644
 +# Mac Source Ports: EN_MAC_SKIP_SDL2_CHECK=ON when the build links a known-real SDL2
 +# through @rpath (bundled into the .app later), which this check can't resolve.
 +if (APPLE AND NOT EN_MAC_SKIP_SDL2_CHECK)
-     if (NOT DEFINED EN_MAC_SDL2_DONOR_DIR)
-         set (EN_MAC_SDL2_DONOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../run-mac")
-     endif ()
+     set (EN_MAC_SDL2_DONOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../run-mac" CACHE PATH "Directory holding real (non-shim) SDL2 dylibs used to repair the macOS link")
+     if (NOT EXISTS "${EN_MAC_SDL2_DONOR_DIR}")
+         message(FATAL_ERROR "macOS SDL2 donor not found: ${EN_MAC_SDL2_DONOR_DIR}. Homebrew sdl2 is the sdl2-compat shim and renders this game sprites on magenta, so the link is repaired from a real SDL2 copy. Install real SDL2 2.30.x dylibs and re-configure with -DEN_MAC_SDL2_DONOR_DIR=<dir containing them> (see BUILD.md, macOS section).")
 diff --git a/enations_latest/src/SDL2FileBrowser.cpp b/enations_latest/src/SDL2FileBrowser.cpp
 index 7e07ce8f..19dc6f28 100644
 --- a/enations_latest/src/SDL2FileBrowser.cpp
@@ -31,7 +31,7 @@ index 7e07ce8f..19dc6f28 100644
              m_currentDir = ExeDirectory();
          if (m_currentDir.empty()) {
 diff --git a/enations_latest/src/linux_main.cpp b/enations_latest/src/linux_main.cpp
-index ccedf617..33a24c9b 100644
+index 0ed0603d..57ed1f88 100644
 --- a/enations_latest/src/linux_main.cpp
 +++ b/enations_latest/src/linux_main.cpp
 @@ -18,6 +18,11 @@
@@ -106,10 +106,10 @@ index ccedf617..33a24c9b 100644
          if ( GetModuleFileNameA( NULL, exePath, sizeof(exePath) ) > 0 ) {
              char* slash = strrchr( exePath, '/' );
 diff --git a/windward/wind22/src/win32_compat.cpp b/windward/wind22/src/win32_compat.cpp
-index d3c3e660..cc66dbd8 100644
+index 2c832cdb..1b67706a 100644
 --- a/windward/wind22/src/win32_compat.cpp
 +++ b/windward/wind22/src/win32_compat.cpp
-@@ -528,6 +528,18 @@ extern "C" DWORD GetModuleFileNameA(HMODULE, LPSTR buf, DWORD size) {
+@@ -552,6 +552,18 @@ extern "C" DWORD GetModuleFileNameA(HMODULE, LPSTR buf, DWORD size) {
      // macOS has no /proc; ask dyld for the executable path.
      uint32_t bufsize = (uint32_t)size;
      if (_NSGetExecutablePath(buf, &bufsize) != 0) { buf[0] = 0; return 0; }
@@ -128,7 +128,7 @@ index d3c3e660..cc66dbd8 100644
      return (DWORD)strlen(buf);
  #else
      ssize_t n = readlink("/proc/self/exe", buf, size - 1);
-@@ -745,7 +757,12 @@ struct RegKey { std::string path; };
+@@ -769,7 +781,12 @@ struct RegKey { std::string path; };
  std::string config_path() {
      const char* home = getenv("HOME");
      if (!home) { struct passwd* pw = getpwuid(getuid()); home = pw ? pw->pw_dir : "/tmp"; }
