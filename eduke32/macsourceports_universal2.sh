@@ -18,6 +18,20 @@ cd ../../${PROJECT_NAME}
 cp "../MSPBuildSystem/EDuke32/Common.mak" .
 cp "../MSPBuildSystem/EDuke32/osxbuild.sh" ./platform
 
+# macOS fixes (same as amcduke32's patch, engine part only):
+# - Polymost ("32-bpp") streams its vertices from client-side arrays when the
+#   GL context has no persistent buffer mapping, which is always the case on
+#   macOS (GL 2.1 has no ARB_buffer_storage). The upstream fallback does a
+#   glBufferSubData per polygon, which crawls on Apple's drivers -- that's why
+#   Ion Fury and friends ran badly in 32-bpp mode. Cvar r_clientarrays 0
+#   restores the old path.
+# - Never use mimalloc's operator new/delete on macOS (quit crash when
+#   std::thread workers exit). Common.mak above turns mimalloc off anyway.
+# Skip if it's already applied.
+if ! git apply -R --check "../MSPBuildSystem/EDuke32/msp-macos.patch" 2>/dev/null; then
+	git apply "../MSPBuildSystem/EDuke32/msp-macos.patch" || exit 1
+fi
+
 # skipping the checkout bit until the EDuke32 project builds latest on Mac
 
 # fix resolution on cocoa window

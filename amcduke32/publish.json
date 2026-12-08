@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "AMCSquad-*.dmg",
+        "sourcePortStub": "amcduke32",
+        "buildType": 1
+    }
+]

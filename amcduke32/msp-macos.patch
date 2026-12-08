@@ -1,0 +1,211 @@
+diff --git a/source/build/include/polymost.h b/source/build/include/polymost.h
+index 75bf95f70..9ec941fbd 100644
+--- a/source/build/include/polymost.h
++++ b/source/build/include/polymost.h
+@@ -122,6 +122,8 @@ extern int32_t r_usetileshades;
+ extern int32_t r_vertexarrays;
+ extern int32_t r_yshearing;
+ extern int32_t r_persistentStreamBuffer;
++extern int32_t r_clientArrays;
++void polymost_bindDrawpolyVerts(void);
+ 
+ extern int32_t polymostcenterhoriz;
+ extern GLuint drawpolyVertsID;
+diff --git a/source/build/src/polymer.cpp b/source/build/src/polymer.cpp
+index e25050eaa..4c961e0ed 100644
+--- a/source/build/src/polymer.cpp
++++ b/source/build/src/polymer.cpp
+@@ -1444,10 +1444,7 @@ void polymer_inb4rotatesprite(uint16_t tilenum, char pal, int8_t shade, int32_t
+     polymer_getbuildmaterial(&rotatespritematerial, tilenum, pal, shade, 0, method);
+     rotatespritematerialbits = polymer_bindmaterial(&rotatespritematerial, NULL, 0);
+     buildgl_bindSamplerObject(0, PTH_CLAMPED | ((rotatespritematerialbits & (1 << PR_BIT_ART_MAP)) ? PTH_INDEXED : PTH_HIGHTILE));
+-    buildgl_bindBuffer(GL_ARRAY_BUFFER, drawpolyVertsID);
+-
+-    glVertexPointer(3, GL_FLOAT, 5*sizeof(float), 0);
+-    glTexCoordPointer(2, GL_FLOAT, 5*sizeof(float), (GLvoid*) (3*sizeof(float)));
++    polymost_bindDrawpolyVerts();
+ }
+ 
+ void                polymer_postrotatesprite(void)
+diff --git a/source/build/src/polymost.cpp b/source/build/src/polymost.cpp
+index c98cbfee2..99adeaf1f 100644
+--- a/source/build/src/polymost.cpp
++++ b/source/build/src/polymost.cpp
+@@ -51,6 +51,11 @@ int32_t r_usetileshades = 1;
+ int32_t r_vertexarrays = 1;
+ int32_t r_yshearing;
+ int32_t r_persistentStreamBuffer = 1;
++// MSP: when persistent stream buffers aren't available (macOS, whose OpenGL
++// stops at 4.1), feed polymost's per-polygon vertices from client memory
++// instead of a glBufferSubData() into a VBO the GPU may still be reading,
++// which Apple's OpenGL handles very slowly
++int32_t r_clientArrays = 1;
+ 
+ extern char textfont[2048], smalltextfont[2048];
+ 
+@@ -118,6 +123,23 @@ static int32_t drawpolyVertsSubBufferIndex = 0;
+ static GLsync drawpolyVertsSync[3] = { 0 };
+ static float defaultDrawpolyVertsArray[MAX_DRAWPOLY_VERTS*5];
+ static float* drawpolyVerts = defaultDrawpolyVertsArray;
++static bool clientArrays = false;
++
++// base for the gl*Pointer() offsets of polymost's stream: the VBO's offset 0,
++// or the client array itself
++static inline GLubyte *polymost_drawpolyVertsBase(void)
++{
++    return clientArrays ? (GLubyte *) defaultDrawpolyVertsArray : NULL;
++}
++
++void polymost_bindDrawpolyVerts(void)
++{
++    GLubyte * const base = polymost_drawpolyVertsBase();
++
++    buildgl_bindBuffer(GL_ARRAY_BUFFER, clientArrays ? 0 : drawpolyVertsID);
++    glVertexPointer(3, GL_FLOAT, 5 * sizeof(float), base);
++    glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), base + 3 * sizeof(float));
++}
+ 
+ struct glfiltermodes glfiltermodes[NUMGLFILTERMODES] = { { "GL_NEAREST",                GL_NEAREST,                GL_NEAREST },
+                                                          { "GL_LINEAR",                 GL_LINEAR,                 GL_LINEAR  },
+@@ -559,21 +581,20 @@ static void Polymost_DetermineTextureFormatSupport(void);
+ // reset vertex pointers to polymost default
+ void polymost_resetVertexPointers()
+ {
+-    buildgl_bindBuffer(GL_ARRAY_BUFFER, drawpolyVertsID);
+-
+-    glVertexPointer(3, GL_FLOAT, 5 * sizeof(float), 0);
+-    glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), (GLvoid*)(3 * sizeof(float)));
++    polymost_bindDrawpolyVerts();
+ 
+ #ifdef USE_GLEXT
++    GLubyte * const base = polymost_drawpolyVertsBase();
++
+     if (r_detailmapping)
+     {
+         glClientActiveTexture(GL_TEXTURE3);
+-        glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), (GLvoid*)(3 * sizeof(float)));
++        glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), base + 3 * sizeof(float));
+     }
+     if (r_glowmapping)
+     {
+         glClientActiveTexture(GL_TEXTURE4);
+-        glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), (GLvoid*)(3 * sizeof(float)));
++        glTexCoordPointer(2, GL_FLOAT, 5 * sizeof(float), base + 3 * sizeof(float));
+     }
+     glClientActiveTexture(GL_TEXTURE0);
+ #endif
+@@ -900,6 +921,10 @@ void polymost_initdrawpoly(void)
+ 
+     drawpolyVertsBufferLength = r_drawpolyVertsBufferLength;
+     persistentStreamBuffer = !!r_persistentStreamBuffer;
++    clientArrays = !persistentStreamBuffer && r_clientArrays;
++
++    VLOG_F(LOG_GL, "Polymost vertex streaming: %s.",
++           persistentStreamBuffer ? "persistent buffer" : clientArrays ? "client arrays" : "buffer sub-data");
+ 
+     drawpolyVertsOffset = 0;
+     drawpolyVertsSubBufferIndex = 0;
+@@ -929,7 +954,8 @@ void polymost_initdrawpoly(void)
+     else
+     {
+         drawpolyVerts = defaultDrawpolyVertsArray;
+-        glBufferData(GL_ARRAY_BUFFER, drawpolyVertsBufferLength*sizeof(float)*5, NULL, GL_STREAM_DRAW);
++        if (!clientArrays)
++            glBufferData(GL_ARRAY_BUFFER, drawpolyVertsBufferLength*sizeof(float)*5, NULL, GL_STREAM_DRAW);
+     }
+ 
+     buildgl_bindBuffer(GL_ARRAY_BUFFER, 0);
+@@ -3139,6 +3165,11 @@ static void polymost_flatskyrender(vec2f_t const* const dpxy, int32_t const n, i
+ 
+ void polymost_startBufferedDrawing(int nn)
+ {
++    // client arrays: every polygon is written at the start of
++    // defaultDrawpolyVertsArray, and the driver copies it at the draw call
++    if (clientArrays)
++        return;
++
+     if (nn * 5 + drawpolyVertsOffset > (drawpolyVertsSubBufferIndex + 1) * drawpolyVertsBufferLength)
+     {
+         if (persistentStreamBuffer)
+@@ -3168,6 +3199,13 @@ void polymost_bufferVert(vec3f_t const v, vec2f_t const t)
+ 
+ void polymost_finishBufferedDrawing(int mode)
+ {
++    if (clientArrays)
++    {
++        glDrawArrays(mode, 0, drawpolyVertsCnt);
++        drawpolyVertsCnt = 0;
++        return;
++    }
++
+     if (!persistentStreamBuffer)
+         glBufferSubData(GL_ARRAY_BUFFER, drawpolyVertsOffset * sizeof(float) * 5, drawpolyVertsCnt * sizeof(float) * 5, drawpolyVerts);
+ 
+@@ -10081,6 +10119,7 @@ void polymost_initosdfuncs(void)
+ #ifdef USE_GLEXT
+         { "r_vbocount","sets the number of Vertex Buffer Objects to use when drawing models",(void *) &r_vbocount, CVAR_INT, 1, 256 },
+         { "r_persistentStreamBuffer","enable/disable persistent stream buffering (requires renderer restart)",(void *) &r_persistentStreamBuffer, CVAR_BOOL | CVAR_RESTARTVID, 0, 1 },
++        { "r_clientarrays","enable/disable client-side vertex arrays for polymost when persistent stream buffers are unavailable (requires renderer restart)",(void *) &r_clientArrays, CVAR_BOOL | CVAR_RESTARTVID, 0, 1 },
+         { "r_drawpolyVertsBufferLength","sets the size of the vertex buffer for polymost's streaming VBO rendering (requires renderer restart)",(void *) &r_drawpolyVertsBufferLength, CVAR_INT, MAX_DRAWPOLY_VERTS, 1000000 },
+ #endif
+ #ifdef POLYMER
+diff --git a/source/build/src/smmalloc_generic.cpp b/source/build/src/smmalloc_generic.cpp
+index 367422a9f..46307d33c 100644
+--- a/source/build/src/smmalloc_generic.cpp
++++ b/source/build/src/smmalloc_generic.cpp
+@@ -21,7 +21,12 @@
+ // 	THE SOFTWARE.
+ 
+ 
+-#ifdef USE_MIMALLOC
++// MSP: not on macOS. With LTO, ld64 internalizes these replacements in the
++// executable, so libc++.dylib keeps the system operator new/delete; objects
++// allocated here and deleted inside libc++ (std::thread's per-thread
++// __thread_struct) then reach the system free() as mimalloc pointers, which
++// aborts when the thread pool's workers exit at quit.
++#if defined USE_MIMALLOC && !defined __APPLE__
+ # include "mimalloc-new-delete.h"
+ #endif
+ 
+diff --git a/source/duke3d/src/common.cpp b/source/duke3d/src/common.cpp
+index 3b076a1ee..1f8d8f4e5 100644
+--- a/source/duke3d/src/common.cpp
++++ b/source/duke3d/src/common.cpp
+@@ -247,6 +247,37 @@ void G_ExtPreInit(int32_t argc,char const * const * argv)
+ {
+     g_useCwd = G_CheckCmdSwitch(argc, argv, "-usecwd");
+ 
++#if defined AMC_BUILD && defined EDUKE32_OSX
++    // MSP: AMC Squad keeps its game data, settings, saves and logs together in
++    // one folder (the install directory on Windows and Linux). On macOS that
++    // folder is ~/Library/Application Support/AMCSquad; -usecwd keeps the
++    // upstream behaviour of using the current directory.
++    if (!g_useCwd)
++    {
++        char *support = osx_getsupportdir(1);
++
++        if (support)
++        {
++            char datadir[BMAX_PATH];
++            Bsnprintf(datadir, sizeof(datadir), "%s/AMCSquad", support);
++            Xfree(support);
++
++            buildvfs_mkdir(datadir, S_IRWXU);
++
++            if (buildvfs_chdir(datadir) != 0 || !buildvfs_exists("AMCSQUAD.GRP"))
++            {
++                wm_msgbox("The AMC Squad",
++                          "The AMC Squad game data was not found.\n\n"
++                          "Download The AMC Squad (Windows or Linux version) from "
++                          "https://amcsquad.itch.io/game and copy the contents of its "
++                          "folder (AMCSQUAD.GRP, AMCART.GRP, CODE, MAPS, etc.) into:\n\n%s",
++                          datadir);
++                exit(1);
++            }
++        }
++    }
++#endif
++
+ #ifdef _WIN32
+     GetModuleFileName(NULL,g_rootDir,BMAX_PATH);
+     Bcorrectfilename(g_rootDir,1);
