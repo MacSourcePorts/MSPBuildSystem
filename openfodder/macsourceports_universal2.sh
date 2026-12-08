@@ -17,7 +17,7 @@ source ../common/signing_values.local
 export MINIMUM_SYSTEM_VERSION="11.0"
 export MACOSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION}
 
-# pkg-config (for FFmpeg) comes from /usr/local
+# cmake and ninja come from /usr/local
 export PATH="/usr/local/bin:$PATH"
 
 PATCH_DIR=$PWD
@@ -46,15 +46,20 @@ fi
 rm -rf ${BUILT_PRODUCTS_DIR}
 rm -rf build-msp
 
-# no vcpkg: SDL3, SDL3_mixer, curl and FFmpeg (intro videos) come from
-# /usr/local. GGPO, libsodium and the CAPS image SDK are fetched by CMake.
+# no vcpkg (upstream requires it, the patch lets macOS skip it): SDL3,
+# SDL3_mixer, curl, libgme (console music, libraries/game-music-emu.sh) and
+# FluidSynth (DOS CD title music) come from /usr/local. GGPO, libsodium and
+# the CAPS image SDK are fetched by CMake.
 # No build rpath: /usr/local/lib would win over the bundled Frameworks.
+# The executable goes in build-msp, not upstream's default of the Run
+# submodule (beside the data, for running from the source tree).
 cmake -G Ninja -B build-msp \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION} \
 	-DCMAKE_PREFIX_PATH=/usr/local \
 	-DCMAKE_SKIP_BUILD_RPATH=ON \
+	-DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${PWD}/build-msp" \
 	.
 
 cmake --build build-msp --parallel $NCPU
@@ -70,6 +75,25 @@ for item in Campaigns Data Scripts about.png; do
 	ditto "Run/${item}" "${RESOURCES}/${item}"
 done
 cp openfodder.ini.example COPYING "${RESOURCES}"
+
+# The DOS CD title music is MIDI, played by FluidSynth, which needs a General
+# MIDI soundfont: GeneralUser GS (free to bundle, see its LICENSE.txt), pinned
+# to a commit (the same one as d2tm) and cached in
+# MSPBuildSystem/openfodder/soundfont-cache. The game looks for
+# Data/General-MIDI.sf2, so one the player puts in Application Support wins.
+SOUNDFONT_COMMIT="684543d5e5efaef08d02be50dcda8d552478fa60"
+SOUNDFONT_CACHE="${PATCH_DIR}/soundfont-cache/${SOUNDFONT_COMMIT}"
+SOUNDFONT_URL="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/${SOUNDFONT_COMMIT}"
+mkdir -p "${SOUNDFONT_CACHE}"
+if [ ! -f "${SOUNDFONT_CACHE}/GeneralUser-GS.sf2" ]; then
+	curl -fL -o "${SOUNDFONT_CACHE}/GeneralUser-GS.sf2.part" "${SOUNDFONT_URL}/GeneralUser-GS.sf2"
+	mv "${SOUNDFONT_CACHE}/GeneralUser-GS.sf2.part" "${SOUNDFONT_CACHE}/GeneralUser-GS.sf2"
+fi
+if [ ! -f "${SOUNDFONT_CACHE}/LICENSE.txt" ]; then
+	curl -fL -o "${SOUNDFONT_CACHE}/LICENSE.txt" "${SOUNDFONT_URL}/documentation/LICENSE.txt"
+fi
+cp "${SOUNDFONT_CACHE}/GeneralUser-GS.sf2" "${RESOURCES}/Data/General-MIDI.sf2"
+cp "${SOUNDFONT_CACHE}/LICENSE.txt" "${RESOURCES}/GeneralUser-GS-LICENSE.txt"
 
 # bundle the /usr/local libraries
 cd ${BUILT_PRODUCTS_DIR}

@@ -17,3 +17,4 @@ common/publish_config.json
 /common/__pycache__
 /keeperfx/data-cache
 /d2tm/soundfont-cache
+/openfodder/soundfont-cache

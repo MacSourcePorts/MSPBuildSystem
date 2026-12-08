@@ -1,8 +1,22 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6667382..10ba086 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,7 +9,8 @@ endif()
+ 
+ project(openfodder VERSION 1.5.4 LANGUAGES C CXX)
+ 
+-if(NOT VCPKG_TOOLCHAIN OR NOT VCPKG_MANIFEST_MODE)
++# macOS (MSP): libgme, the only vcpkg dependency there, comes from /usr/local
++if(NOT APPLE AND (NOT VCPKG_TOOLCHAIN OR NOT VCPKG_MANIFEST_MODE))
+     message(FATAL_ERROR "OpenFodder requires the vcpkg toolchain in manifest mode. See COMPILING.md.")
+ endif()
+ 
 diff --git a/Source/ResourceMan.cpp b/Source/ResourceMan.cpp
-index bf893a6..9aa69a1 100644
+index 765536c..b2fc754 100644
 --- a/Source/ResourceMan.cpp
 +++ b/Source/ResourceMan.cpp
-@@ -335,6 +335,29 @@ void cResourceMan::addDefaultDirs() {
+@@ -347,6 +347,29 @@ void cResourceMan::addDefaultDirs() {
  	}
  	//Fallback to /usr/local/share
  	addBaseDir("/usr/local/share/");
@@ -71,3 +85,26 @@ index 3333736..a75e48c 100644
  	auto result = start(argc, argv);
      bool unattended = false;
      for (int i = 1; i < argc; ++i) {
+diff --git a/cmake/ConsoleAudio.cmake b/cmake/ConsoleAudio.cmake
+index 6ea9561..5fee040 100644
+--- a/cmake/ConsoleAudio.cmake
++++ b/cmake/ConsoleAudio.cmake
+@@ -1,11 +1,15 @@
+ # The vcpkg port installs headers and libraries without a CMake package.
+ set(_gme_prefix "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
++# Without vcpkg (macOS MSP builds), use the system libgme.
++if(VCPKG_INSTALLED_DIR)
++    set(_gme_only_vcpkg NO_DEFAULT_PATH)
++endif()
+ find_path(OPENFODDER_GME_INCLUDE_DIR NAMES gme/gme.h
+-    PATHS "${_gme_prefix}/include" NO_DEFAULT_PATH REQUIRED)
++    PATHS "${_gme_prefix}/include" ${_gme_only_vcpkg} REQUIRED)
+ find_library(OPENFODDER_GME_LIBRARY_RELEASE NAMES gme
+-    PATHS "${_gme_prefix}/lib" NO_DEFAULT_PATH REQUIRED)
++    PATHS "${_gme_prefix}/lib" ${_gme_only_vcpkg} REQUIRED)
+ find_library(OPENFODDER_GME_LIBRARY_DEBUG NAMES gme
+-    PATHS "${_gme_prefix}/debug/lib" NO_DEFAULT_PATH)
++    PATHS "${_gme_prefix}/debug/lib" ${_gme_only_vcpkg})
+ find_package(ZLIB REQUIRED)
+ 
+ add_library(gme::gme UNKNOWN IMPORTED)
