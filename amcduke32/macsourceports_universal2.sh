@@ -42,10 +42,12 @@ fi
 rm -rf ${BUILT_PRODUCTS_DIR}
 
 # The GNU makefile defaults to the AMC Squad profile (AMCSQUAD=1); build
-# each architecture in turn and lipo them together.
+# each architecture in turn and lipo them together. STRIP goes on the
+# command line (Common.mak assigns it with :=) so a GNU binutils strip in
+# /usr/local/bin -- which can't load the @rpath libz -- never gets picked up.
 for arch in arm64 x86_64; do
 	make veryclean > /dev/null
-	make -j$NCPU ARCH=${arch} RELEASE=1 WITHOUT_GTK=1 amcsquad || exit 1
+	make -j$NCPU ARCH=${arch} RELEASE=1 WITHOUT_GTK=1 STRIP=/usr/bin/strip amcsquad || exit 1
 	mv amcsquad amcsquad.${arch}
 done
 
