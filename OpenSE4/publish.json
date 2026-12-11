@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenSE4-*.dmg",
+        "sourcePortStub": "opense4",
+        "buildType": 1
+    }
+]

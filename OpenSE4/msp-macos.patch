@@ -1,0 +1,88 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 29e12206..bcb8aa60 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -31,7 +31,7 @@ if(OPENSE4_STATIC AND NOT MSVC)
+     if(WIN32)
+         # MinGW: static libgcc, libstdc++ and winpthreads; only system DLLs remain.
+         add_link_options(-static)
+-    else()
++    elseif(NOT APPLE)
+         # Linux: everything but the C library, which must stay shared so SDL can load
+         # the system's X11/Wayland, audio and GPU driver libraries at run time.
+         add_link_options(-static-libstdc++ -static-libgcc)
+diff --git a/src/client/classic/classic_mode.cpp b/src/client/classic/classic_mode.cpp
+index 3b8abbad..0e6f3860 100644
+--- a/src/client/classic/classic_mode.cpp
++++ b/src/client/classic/classic_mode.cpp
+@@ -72,6 +72,10 @@ std::string missingInstallMessage(const std::string& installDir) {
+         return std::format("{}\n\n"
+                            "No copy of the game was found. OpenSE4 looks in every Steam library on this computer for "
+                            "steamapps/common/Space Empires IV Deluxe (Steam app 1610).\n\n"
++#if defined(__APPLE__)
++                           "On a Mac, copy the game folder (the one that holds Data, Pictures and Sounds) to "
++                           "~/Library/Application Support/SpaceEmpiresIV.\n\n"
++#endif
+                            "If your copy is somewhere else, start OpenSE4 with --classic-dir=<game directory>: the folder that "
+                            "holds Data, Pictures and Sounds, or its Data folder.\n\n{}",
+                            kIntro, kHelp);
+diff --git a/src/mods/mod_set.cpp b/src/mods/mod_set.cpp
+index 56dbd0f1..240eced0 100644
+--- a/src/mods/mod_set.cpp
++++ b/src/mods/mod_set.cpp
+@@ -182,6 +182,11 @@ ModLibrary scanMods(const ModFolders& folders, const OpenOptions& options) {
+ fs::path bundledModsFolderFor(const fs::path& programDir, const fs::path& sourceMods) {
+     std::error_code ec;
+     if (!programDir.empty() && fs::is_directory(programDir / "mods", ec)) return programDir / "mods";
++#if defined(__APPLE__)
++    // Mac Source Ports: an app bundle keeps them in Contents/Resources/mods.
++    if (!programDir.empty() && programDir.filename() == "MacOS" && fs::is_directory(programDir.parent_path() / "Resources" / "mods", ec))
++        return programDir.parent_path() / "Resources" / "mods";
++#endif
+     if (!sourceMods.empty() && fs::is_regular_file(sourceMods / kBundledListFile, ec)) return sourceMods;
+     return {};
+ }
+diff --git a/src/ruleset/ruleset.cpp b/src/ruleset/ruleset.cpp
+index 70ee3db3..823ed0f4 100644
+--- a/src/ruleset/ruleset.cpp
++++ b/src/ruleset/ruleset.cpp
+@@ -181,6 +181,11 @@ std::optional<std::filesystem::path> findInstalledDataDir(const std::filesystem:
+         return std::nullopt;
+     };
+     if (!hint.empty()) return resolve(hint);
++#if defined(__APPLE__)
++    // Mac Source Ports: a copy of the game folder in Application Support/SpaceEmpiresIV.
++    if (const auto home = core::environment("HOME"))
++        if (auto found = resolve(fs::path(*home) / "Library/Application Support/SpaceEmpiresIV")) return found;
++#endif
+ 
+     std::vector<fs::path> steamRoots;
+     if (const auto home = core::environment("HOME")) {
+diff --git a/third_party/micropython/shared/runtime/gchelper_generic.c b/third_party/micropython/shared/runtime/gchelper_generic.c
+index e7d46233..abf9e1dd 100644
+--- a/third_party/micropython/shared/runtime/gchelper_generic.c
++++ b/third_party/micropython/shared/runtime/gchelper_generic.c
+@@ -44,7 +44,13 @@
+ 
+ static void gc_helper_get_regs(gc_helper_regs_t arr) {
+     register long rbx asm ("rbx");
++    #if defined(__APPLE__)
++    // Mac Source Ports: macOS keeps rbp as the frame pointer, so it never holds
++    // an object, and clang refuses to read it as a register variable.
++    long rbp = 0;
++    #else
+     register long rbp asm ("rbp");
++    #endif
+     register long r12 asm ("r12");
+     register long r13 asm ("r13");
+     register long r14 asm ("r14");
+@@ -57,7 +63,9 @@ static void gc_helper_get_regs(gc_helper_regs_t arr) {
+     // MacOS build. Better, cross-arch ways to deal with Clang issues should
+     // be found.
+     asm ("" : "=r" (rbx));
++    #if !defined(__APPLE__)
+     asm ("" : "=r" (rbp));
++    #endif
+     asm ("" : "=r" (r12));
+     asm ("" : "=r" (r13));
+     asm ("" : "=r" (r14));
