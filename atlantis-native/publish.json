@@ -1,7 +1,7 @@
 [
     {
         "filenameGlob": "Atlantis Native-*.dmg",
-        "sourcePortStub": "atlantis-native",
+        "sourcePortStub": "atlantisnative",
         "buildType": 1
     }
 ]
