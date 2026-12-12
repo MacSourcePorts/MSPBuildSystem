@@ -87,8 +87,12 @@ source ~/VulkanSDK/${VULKAN_SDK_VERSION}/setup-env.sh
 # SDL2, SDL2_mixer, SDL2_ttf, SDL2_image, libpng and fmt are universal in
 # /usr/local; vk-bootstrap and VulkanMemoryAllocator are fetched by CMake.
 # wxWidgets (for the launcher) is universal in /usr/local too. The editor
-# isn't built.
+# isn't built. The OpenXR loader (fetched too) uses its own copy of jsoncpp
+# (its FindJsonCpp can't use /usr/local's meson-made jsoncpp package) and is
+# linked in statically.
 cmake -G Ninja -B build-msp \
+	-DBUILD_WITH_SYSTEM_JSONCPP=OFF \
+	-DDYNAMIC_LOADER=OFF \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION} \
