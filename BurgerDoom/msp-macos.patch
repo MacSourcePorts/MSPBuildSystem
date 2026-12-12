@@ -1,0 +1,62 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b3b018d..cebc667 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -579,16 +579,6 @@ if(APPLE)
+     # Copy SDL3, WildMidi, transitive non-system deps into Contents/Frameworks,
+     # ensure shaders (and optional game data) are in Contents/Resources,
+     # fix install_name/@rpath references, and ad-hoc codesign the bundle.
+-    add_custom_command(TARGET doom3do POST_BUILD
+-        COMMAND ${CMAKE_COMMAND}
+-            "-DAPP_BUNDLE=$<TARGET_BUNDLE_DIR:doom3do>"
+-            "-DSHADERS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+-            "-DDATA_DIR=${DOOM3DO_MACOS_DATA_DIR}"
+-            "-DEXTRA_SEARCH_DIRS=${DOOM3DO_MACOS_SEARCH_DIRS_STR}"
+-            -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/bundle_deps.cmake"
+-        COMMENT "Bundling macOS Frameworks, Resources, and signing DOOM3DO.app"
+-        VERBATIM
+-    )
+ 
+ endif()
+ 
+diff --git a/source/threedo.c b/source/threedo.c
+index 86f9bd7..b01403c 100644
+--- a/source/threedo.c
++++ b/source/threedo.c
+@@ -171,6 +171,8 @@ static ResourceMgr gPrezResourceMgr;
+ static int gPrezResourceMgrReady = 0;
+ static char gRezFilePath[PATH_MAX];
+ static const char *gDataRoot = "";
++static char gMspDataRoot[PATH_MAX];
++static char gMspDataMsg[PATH_MAX + 256] = "The Burger Doom game data was not found.";
+ #ifdef __APPLE__
+ static char gPrefsPath[PATH_MAX];
+ #endif
+@@ -5376,12 +5378,17 @@ int main(int argc, char** argv)
+         if (base) gDataRoot = base;
+     }
+     {
+-        char *preferences = SDL_GetPrefPath("BurgerDoom", "BurgerDoom");
++        char *preferences = SDL_GetPrefPath(NULL, "BurgerDoom");
+         if (!preferences) {
+             fprintf(stderr, "DOOM3DO: could not locate the preferences directory: %s\n", SDL_GetError());
+             return 1;
+         }
+         int length = snprintf(gPrefsPath, sizeof(gPrefsPath), "%sDoomPrefs", preferences);
++        snprintf(gMspDataRoot, sizeof(gMspDataRoot), "%s", preferences);
++        gDataRoot = gMspDataRoot;
++        snprintf(gMspDataMsg, sizeof(gMspDataMsg),
++            "The game data was not found.\n\nCopy REZFILE and the other files that come with "
++            "the Burger Doom release (Music, Sounds, startup, etc.) into:\n\n%s", gMspDataRoot);
+         SDL_free(preferences);
+         if (length < 0 || (size_t)length >= sizeof(gPrefsPath))
+             return 1;
+@@ -5393,7 +5400,7 @@ int main(int argc, char** argv)
+         !ResourceMgr_Init(&gResourceMgr, gRezFilePath)) {
+ #ifdef __APPLE__
+         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Burger Doom",
+-            "Place the extracted DOOM 3DO REZFILE, Music, and Sounds in the app bundle's Contents/Resources directory.",
++            gMspDataMsg,
+             NULL);
+ #endif
+         fprintf(stderr, "DOOM3DO: failed to open REZFILE in %s\n", gRezFilePath);

@@ -23,11 +23,19 @@ create-dmg \
   --no-internet-enable \
   "${BUILT_PRODUCTS_DIR}/${PRODUCT_NAME}-${APP_VERSION}${ARCH_SUFFIX}.dmg" \
   "${BUILT_PRODUCTS_DIR}/source_folder"
+CREATE_DMG_STATUS=$?
 
 # move app bundle back to parent folder
 echo mv "${BUILT_PRODUCTS_DIR}/source_folder/${WRAPPER_NAME}" ${BUILT_PRODUCTS_DIR}
 mv "${BUILT_PRODUCTS_DIR}/source_folder/${WRAPPER_NAME}" ${BUILT_PRODUCTS_DIR}
 rm -rd ${BUILT_PRODUCTS_DIR}/source_folder
+
+# fail here rather than print an MSP_RELEASE_DMG line for a DMG that isn't
+# there (publish would be the first to notice)
+if [ ${CREATE_DMG_STATUS} -ne 0 ]; then
+  echo "error: create-dmg failed (exit ${CREATE_DMG_STATUS}) for ${WRAPPER_NAME}" >&2
+  exit 1
+fi
 
 # a dated version (MSP_VERSION_DATE, see constants.sh) already has the date in it
 if [ -n "${MSP_VERSION_DATE}" ]; then
@@ -44,7 +52,7 @@ if [ "$1" != "skipdelete" ]; then
 fi
 
 cp -a "${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}" "${RELEASE_FOLDER}"
-cp -a "${BUILT_PRODUCTS_DIR}/${PRODUCT_NAME}-${APP_VERSION}${ARCH_SUFFIX}.dmg" "${RELEASE_FOLDER}"
+cp -a "${BUILT_PRODUCTS_DIR}/${PRODUCT_NAME}-${APP_VERSION}${ARCH_SUFFIX}.dmg" "${RELEASE_FOLDER}" || exit 1
 
 if [ "$1" != "skipcleanup" ] && [ "$2" != "skipcleanup" ]; then
     echo "Cleaning up"
