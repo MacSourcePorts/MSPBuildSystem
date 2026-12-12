@@ -1,5 +1,5 @@
 diff --git a/ctp2_code/ai/diplomacy/diplomat.cpp b/ctp2_code/ai/diplomacy/diplomat.cpp
-index c16abac11..f2dc309d8 100644
+index b8f95de97..bd81d7ecd 100644
 --- a/ctp2_code/ai/diplomacy/diplomat.cpp
 +++ b/ctp2_code/ai/diplomacy/diplomat.cpp
 @@ -117,7 +117,7 @@
@@ -245,7 +245,7 @@ index 648abd922..1d770ed9f 100644
  #else
  	return freopen(s1, s2, file);
 diff --git a/ctp2_code/ctp/debugtools/debugcallstack.cpp b/ctp2_code/ctp/debugtools/debugcallstack.cpp
-index eea964972..e9581b023 100644
+index d59aa380e..8dd61e5e5 100644
 --- a/ctp2_code/ctp/debugtools/debugcallstack.cpp
 +++ b/ctp2_code/ctp/debugtools/debugcallstack.cpp
 @@ -63,7 +63,7 @@
@@ -656,6 +656,22 @@ index e88ea5ca0..6b76e8874 100644
  		if(abs)
  		{
  			if(!absolute)
+diff --git a/ctp2_code/pch/Makefile.am b/ctp2_code/pch/Makefile.am
+index 67e246483..a13a0956f 100644
+--- a/ctp2_code/pch/Makefile.am
++++ b/ctp2_code/pch/Makefile.am
+@@ -34,7 +34,11 @@ PCH_DIR = $(ctp2_code)/ctp/c3.h.gch
+ PCH_PLAIN = $(PCH_DIR)/plain.gch
+ PCH_PIC = $(PCH_DIR)/pic.gch
+ 
++# Not on macOS: clang can't precompile a header for several -arch at once,
++# and it doesn't look inside a c3.h.gch directory the way gcc does anyway.
++if !MACOS
+ all-local: $(PCH_PLAIN) $(PCH_PIC)
++endif
+ 
+ $(PCH_PLAIN): $(PCH_HEADER)
+ 	@$(MKDIR_P) $(PCH_DIR)
 diff --git a/ctp2_code/robot/aibackdoor/civarchive.h b/ctp2_code/robot/aibackdoor/civarchive.h
 index 96058a086..83a8360ef 100644
 --- a/ctp2_code/robot/aibackdoor/civarchive.h
