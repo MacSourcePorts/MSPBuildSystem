@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Cytadela-*.dmg",
+        "sourcePortStub": "cytadela",
+        "buildType": 1
+    }
+]

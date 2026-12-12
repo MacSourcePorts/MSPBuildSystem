@@ -1,0 +1,720 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index e5a2fa1..de5b90f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -79,8 +79,14 @@ bool changeToDataDirectory()
+ bool getSysDirectoryPath(string &path)
+ {
+ 	char *homeDir = getenv("HOME");
++#if defined(__APPLE__)
++	//Mac Source Ports: config and saves in ~/Library/Application Support/Cytadela
++	if(homeDir != 0)
++		path = string(homeDir) + "/Library/Application Support/Cytadela";
++#else
+ 	if(homeDir != 0)
+ 		path = string(homeDir) + "/.cytadela";
++#endif
+ 	else path = "sys";
+ 
+ 	//check if the directory exists
+diff --git a/src/videoplayer.cpp b/src/videoplayer.cpp
+index d1442e1..b156cdf 100644
+--- a/src/videoplayer.cpp
++++ b/src/videoplayer.cpp
+@@ -1,10 +1,12 @@
+-/* libSDL and libVLC sample code
+- * Copyright © 2008 Sam Hocevar <sam@zoy.org>
+-
++/*
++ File: videoplayer.cpp
+  Copyright (c) 2010, 2013 Tomasz Kazmierczak
+  Copyright (c) 2010 Tomasz Wisniewski
+- Modified the original code by Sam Hocevar in order to adapt to the game and
+- relicensed from Do What The Fuck You Want To Public License to GNU GPLv3
++
++ Mac Source Ports: the libVLC player replaced with one that reads the game's
++ WebM files itself (a small Matroska/EBML reader), decodes the VP8 video with
++ libvpx and the Vorbis audio with libvorbis, and plays the audio through
++ SDL_mixer's music hook.
+ 
+  This file is part of Cytadela
+ 
+@@ -24,123 +26,515 @@
+ 
+ #include <stdio.h>
+ #include <stdint.h>
+-#include <math.h>
+-#include <stdlib.h>
+-#include <assert.h>
++#include <string.h>
++#include <vector>
+ 
+ #include <SDL/SDL.h>
+-#include <SDL/SDL_mutex.h>
++#include <SDL/SDL_mixer.h>
+ 
+-#include <vlc/vlc.h>
++#include <vpx/vpx_decoder.h>
++#include <vpx/vp8dx.h>
++#include <vorbis/codec.h>
++
++#include "videoplayer.h"
+ 
+ #define VIDEOWIDTH 640
+ #define VIDEOHEIGHT 400
+ 
+-struct ctx
++namespace {
++
++struct Packet
++{
++	int64_t time;          //in TimecodeScale units
++	const uint8_t *data;
++	size_t size;
++};
++
++struct Track
+ {
+-	SDL_Surface *surf;
+-	SDL_mutex *mutex;
++	uint64_t number;
++	uint64_t type;         //1 video, 2 audio
++	char codec[32];
++	const uint8_t *priv;
++	size_t privSize;
+ };
+ 
+-static void *lock(void *data, void **p_pixels)
++struct WebM
+ {
+-	struct ctx *ctx = (struct ctx *)data;
++	std::vector<uint8_t> file;
++	std::vector<Track> tracks;
++	uint64_t timecodeScale;
++	std::vector<Packet> video;
++	std::vector<Packet> audio;
++};
+ 
+-	SDL_LockMutex(ctx->mutex);
+-	SDL_LockSurface(ctx->surf);
+-	*p_pixels = ctx->surf->pixels;
+-	return NULL; /* picture identifier, not needed here */
++//EBML variable-length integer; returns its length in bytes (0 on error)
++int readVint(const uint8_t *p, const uint8_t *end, uint64_t &value, bool keepMarker)
++{
++	if(p >= end or *p == 0)
++		return 0;
++	int len = 1;
++	uint8_t mask = 0x80;
++	while(not (*p & mask)) {
++		mask >>= 1;
++		len++;
++	}
++	if(p + len > end)
++		return 0;
++	value = keepMarker ? *p : (*p & (mask - 1));
++	for(int i = 1; i < len; i++)
++		value = (value << 8) | p[i];
++	return len;
+ }
+ 
+-static void unlock(void *data, void *id, void *const *p_pixels)
++uint64_t readUInt(const uint8_t *p, uint64_t size)
+ {
+-	struct ctx *ctx = (struct ctx *)data;
++	uint64_t v = 0;
++	for(uint64_t i = 0; i < size and i < 8; i++)
++		v = (v << 8) | p[i];
++	return v;
++}
+ 
+-	SDL_UnlockSurface(ctx->surf);
+-	SDL_UnlockMutex(ctx->mutex);
++bool isUnknownSize(uint64_t size, int len)
++{
++	return size == ((uint64_t)1 << (7 * len)) - 1;
++}
+ 
+-	assert(id == NULL); /* picture identifier, not needed here */
++//splits a laced block into frames; all frames get the block's time
++bool addBlock(WebM &webm, const uint8_t *p, uint64_t size, int64_t clusterTime)
++{
++	const uint8_t *end = p + size;
++	uint64_t trackNum;
++	int n = readVint(p, end, trackNum, false);
++	if(n == 0 or p + n + 3 > end)
++		return false;
++	p += n;
++	int16_t rel = (int16_t)((p[0] << 8) | p[1]);
++	uint8_t flags = p[2];
++	p += 3;
++
++	std::vector<Packet> *dest = 0;
++	for(size_t i = 0; i < webm.tracks.size(); i++) {
++		if(webm.tracks[i].number != trackNum)
++			continue;
++		if(webm.tracks[i].type == 1)
++			dest = &webm.video;
++		else if(webm.tracks[i].type == 2)
++			dest = &webm.audio;
++	}
++	if(dest == 0)
++		return true;
++
++	Packet pkt;
++	pkt.time = clusterTime + rel;
++	int lacing = (flags >> 1) & 3;
++	if(lacing == 0) {
++		pkt.data = p;
++		pkt.size = end - p;
++		dest->push_back(pkt);
++		return true;
++	}
++
++	if(p >= end)
++		return false;
++	int frames = *p++ + 1;
++	std::vector<uint64_t> sizes(frames);
++	uint64_t total = 0;
++	if(lacing == 1) {          //Xiph
++		for(int i = 0; i < frames - 1; i++) {
++			uint64_t s = 0;
++			uint8_t b;
++			do {
++				if(p >= end)
++					return false;
++				b = *p++;
++				s += b;
++			} while(b == 255);
++			sizes[i] = s;
++			total += s;
++		}
++	} else if(lacing == 3) {   //EBML
++		uint64_t s;
++		n = readVint(p, end, s, false);
++		if(n == 0)
++			return false;
++		p += n;
++		sizes[0] = s;
++		total = s;
++		for(int i = 1; i < frames - 1; i++) {
++			uint64_t raw;
++			n = readVint(p, end, raw, false);
++			if(n == 0)
++				return false;
++			p += n;
++			int64_t diff = (int64_t)raw - (((int64_t)1 << (7 * n - 1)) - 1);
++			sizes[i] = sizes[i - 1] + diff;
++			total += sizes[i];
++		}
++	} else {                   //fixed size
++		uint64_t s = (end - p) / frames;
++		for(int i = 0; i < frames - 1; i++)
++			sizes[i] = s;
++		total = s * (frames - 1);
++	}
++	if(p + total > end)
++		return false;
++	sizes[frames - 1] = (end - p) - total;
++
++	for(int i = 0; i < frames; i++) {
++		pkt.data = p;
++		pkt.size = sizes[i];
++		dest->push_back(pkt);
++		p += sizes[i];
++	}
++	return true;
+ }
+ 
+-static void display(void *data, void *id)
++bool parseWebM(const char *filename, WebM &webm)
+ {
+-	/* VLC wants to display the video */
+-	(void) data;
+-	assert(id == NULL);
++	FILE *f = fopen(filename, "rb");
++	if(f == 0) {
++		fprintf(stderr, "!fopen(\"%s\")\n", filename);
++		return false;
++	}
++	fseek(f, 0, SEEK_END);
++	long len = ftell(f);
++	fseek(f, 0, SEEK_SET);
++	webm.file.resize(len > 0 ? len : 0);
++	bool readOk = len > 0 and fread(&webm.file[0], 1, len, f) == (size_t)len;
++	fclose(f);
++	if(not readOk) {
++		fprintf(stderr, "!fread(\"%s\")\n", filename);
++		return false;
++	}
++
++	webm.timecodeScale = 1000000;
++	const uint8_t *p = &webm.file[0];
++	const uint8_t *end = p + webm.file.size();
++	int64_t clusterTime = 0;
++	Track *track = 0;
++
++	//the master elements we need are entered (only their header is skipped),
++	//everything else is skipped as a whole; the IDs we read are only found
++	//inside the masters we enter
++	while(p < end) {
++		uint64_t id, size;
++		int n = readVint(p, end, id, true);
++		if(n == 0)
++			break;
++		p += n;
++		n = readVint(p, end, size, false);
++		if(n == 0)
++			break;
++		bool unknown = isUnknownSize(size, n);
++		p += n;
++		if(unknown)
++			size = end - p;
++		if(size > (uint64_t)(end - p))
++			size = end - p;
++
++		switch(id) {
++		case 0x18538067: //Segment
++		case 0x1549A966: //Info
++		case 0x1654AE6B: //Tracks
++		case 0x1F43B675: //Cluster
++		case 0xA0:       //BlockGroup
++			continue;
++		case 0xAE:       //TrackEntry
++			webm.tracks.push_back(Track());
++			track = &webm.tracks.back();
++			memset(track, 0, sizeof(Track));
++			continue;
++		case 0x2AD7B1:   //TimecodeScale
++			webm.timecodeScale = readUInt(p, size);
++			break;
++		case 0xD7:       //TrackNumber
++			if(track)
++				track->number = readUInt(p, size);
++			break;
++		case 0x83:       //TrackType
++			if(track)
++				track->type = readUInt(p, size);
++			break;
++		case 0x86:       //CodecID
++			if(track)
++				snprintf(track->codec, sizeof(track->codec), "%.*s", (int)size, (const char *)p);
++			break;
++		case 0x63A2:     //CodecPrivate
++			if(track) {
++				track->priv = p;
++				track->privSize = size;
++			}
++			break;
++		case 0x6D80:     //ContentEncodings
++			fprintf(stderr, "%s: encoded (compressed) tracks are not supported\n", filename);
++			return false;
++		case 0xE7:       //Cluster Timecode
++			clusterTime = readUInt(p, size);
++			break;
++		case 0xA3:       //SimpleBlock
++		case 0xA1:       //Block
++			if(not addBlock(webm, p, size, clusterTime)) {
++				fprintf(stderr, "%s: bad block\n", filename);
++				return false;
++			}
++			break;
++		default:
++			break;
++		}
++		p += size;
++	}
++	return not webm.video.empty();
+ }
+ 
+-bool play(const char *filename, SDL_Surface *screen, bool offOnFinish, bool audio)
++//audio: decoded on demand inside SDL_mixer's music hook
++struct Audio
+ {
+-	libvlc_instance_t *libvlc;
+-	libvlc_media_t *m;
+-	libvlc_media_player_t *mp;
+-	char const *vlc_argv[] =
+-	{
+-	    "--ignore-config", /* Don't use VLC's config files */
+-	    audio ? "" : "--noaudio",
+-	    "--no-xlib", /* tell VLC to not use Xlib */
+-	    "--no-video-title-show"
+-	};
+-	int vlc_argc = sizeof(vlc_argv) / sizeof(*vlc_argv);
+-
+-	SDL_Surface *empty;
+-	SDL_Event event;
+-	SDL_Rect rect;
++	const WebM *webm;
++	size_t next;               //next packet to decode
++	vorbis_info vi;
++	vorbis_comment vc;
++	vorbis_dsp_state vd;
++	vorbis_block vb;
++	std::vector<int16_t> pcm; //decoded, not yet played samples
++	size_t pcmPos;
++	volatile bool paused;
++	volatile bool done;
++};
+ 
+-	struct ctx ctx;
++bool initVorbis(Audio &a, const Track &t)
++{
++	//CodecPrivate: the three Vorbis headers, Xiph laced
++	const uint8_t *p = t.priv;
++	const uint8_t *end = p + t.privSize;
++	if(p == 0 or p >= end or *p != 2)
++		return false;
++	p++;
++	size_t sizes[3];
++	size_t total = 0;
++	for(int i = 0; i < 2; i++) {
++		size_t s = 0;
++		uint8_t b;
++		do {
++			if(p >= end)
++				return false;
++			b = *p++;
++			s += b;
++		} while(b == 255);
++		sizes[i] = s;
++		total += s;
++	}
++	if(p + total > end)
++		return false;
++	sizes[2] = (end - p) - total;
++
++	vorbis_info_init(&a.vi);
++	vorbis_comment_init(&a.vc);
++	for(int i = 0; i < 3; i++) {
++		ogg_packet op;
++		memset(&op, 0, sizeof(op));
++		op.packet = (unsigned char *)p;
++		op.bytes = sizes[i];
++		op.b_o_s = (i == 0);
++		op.packetno = i;
++		if(vorbis_synthesis_headerin(&a.vi, &a.vc, &op) != 0) {
++			vorbis_comment_clear(&a.vc);
++			vorbis_info_clear(&a.vi);
++			return false;
++		}
++		p += sizes[i];
++	}
++	vorbis_synthesis_init(&a.vd, &a.vi);
++	vorbis_block_init(&a.vd, &a.vb);
++	return true;
++}
+ 
+-	empty = SDL_CreateRGBSurface(SDL_SWSURFACE, VIDEOWIDTH, VIDEOHEIGHT,
+-	                             screen->format->BitsPerPixel, 0, 0, 0, 0);
+-	uint32_t aMask = 0;
+-#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+-	uint32_t bMask = 0xFF0000;
+-	uint32_t gMask = 0x00FF00;
+-	uint32_t rMask = 0x0000FF;
+-	if(screen->format->BitsPerPixel == 32) {
+-		bMask = 0xFF000000;
+-		gMask = 0x00FF0000;
+-		rMask = 0x0000FF00;
+-		aMask = 0x000000FF;
++void freeVorbis(Audio &a)
++{
++	vorbis_block_clear(&a.vb);
++	vorbis_dsp_clear(&a.vd);
++	vorbis_comment_clear(&a.vc);
++	vorbis_info_clear(&a.vi);
++}
++
++//decodes packets until there's something in a.pcm; false at the end
++bool decodeAudio(Audio &a)
++{
++	a.pcm.clear();
++	a.pcmPos = 0;
++	while(a.pcm.empty()) {
++		float **samples;
++		int count;
++		while((count = vorbis_synthesis_pcmout(&a.vd, &samples)) > 0) {
++			int channels = a.vi.channels;
++			for(int i = 0; i < count; i++) {
++				for(int c = 0; c < 2; c++) {
++					float v = samples[channels > 1 ? c : 0][i] * 32767.0f;
++					if(v > 32767.0f) v = 32767.0f;
++					if(v < -32768.0f) v = -32768.0f;
++					a.pcm.push_back((int16_t)v);
++				}
++			}
++			vorbis_synthesis_read(&a.vd, count);
++		}
++		if(not a.pcm.empty())
++			break;
++		if(a.next >= a.webm->audio.size())
++			return false;
++		const Packet &pkt = a.webm->audio[a.next];
++		ogg_packet op;
++		memset(&op, 0, sizeof(op));
++		op.packet = (unsigned char *)pkt.data;
++		op.bytes = pkt.size;
++		op.packetno = 3 + a.next;
++		a.next++;
++		if(vorbis_synthesis(&a.vb, &op) == 0)
++			vorbis_synthesis_blockin(&a.vd, &a.vb);
++	}
++	return true;
++}
++
++void audioHook(void *udata, Uint8 *stream, int len)
++{
++	Audio &a = *(Audio *)udata;
++	int16_t *out = (int16_t *)stream;
++	size_t wanted = len / sizeof(int16_t);
++	while(wanted > 0) {
++		if(a.paused or a.done) {
++			memset(out, 0, wanted * sizeof(int16_t));
++			return;
++		}
++		if(a.pcmPos >= a.pcm.size() and not decodeAudio(a)) {
++			a.done = true;
++			continue;
++		}
++		size_t n = a.pcm.size() - a.pcmPos;
++		if(n > wanted)
++			n = wanted;
++		memcpy(out, &a.pcm[a.pcmPos], n * sizeof(int16_t));
++		a.pcmPos += n;
++		out += n;
++		wanted -= n;
+ 	}
++}
++
++inline uint8_t clamp255(int v)
++{
++	return v < 0 ? 0 : (v > 255 ? 255 : v);
++}
++
++void yuvToSurface(const vpx_image_t *img, SDL_Surface *surf)
++{
++	SDL_LockSurface(surf);
++	int w = img->d_w < (unsigned)surf->w ? img->d_w : surf->w;
++	int h = img->d_h < (unsigned)surf->h ? img->d_h : surf->h;
++	int bpp = surf->format->BytesPerPixel;
++	for(int y = 0; y < h; y++) {
++		const uint8_t *py = img->planes[VPX_PLANE_Y] + y * img->stride[VPX_PLANE_Y];
++		const uint8_t *pu = img->planes[VPX_PLANE_U] + (y >> 1) * img->stride[VPX_PLANE_U];
++		const uint8_t *pv = img->planes[VPX_PLANE_V] + (y >> 1) * img->stride[VPX_PLANE_V];
++		uint8_t *dst = (uint8_t *)surf->pixels + y * surf->pitch;
++		for(int x = 0; x < w; x++) {
++			//BT.601, studio range
++			int c = 298 * (py[x] - 16);
++			int d = pu[x >> 1] - 128;
++			int e = pv[x >> 1] - 128;
++			uint8_t r = clamp255((c + 409 * e + 128) >> 8);
++			uint8_t g = clamp255((c - 100 * d - 208 * e + 128) >> 8);
++			uint8_t b = clamp255((c + 516 * d + 128) >> 8);
++			Uint32 pix = SDL_MapRGB(surf->format, r, g, b);
++			switch(bpp) {
++			case 4:
++				*(Uint32 *)dst = pix;
++				break;
++			case 3:
++#if SDL_BYTEORDER == SDL_BIG_ENDIAN
++				dst[0] = pix >> 16; dst[1] = pix >> 8; dst[2] = pix;
+ #else
+-	uint32_t bMask = 0x000000FF;
+-	uint32_t gMask = 0x0000FF00;
+-	uint32_t rMask = 0x00FF0000;
+-	if(screen->format->BitsPerPixel == 32)
+-		aMask = 0xFF000000;
++				dst[0] = pix; dst[1] = pix >> 8; dst[2] = pix >> 16;
+ #endif
+-	ctx.surf = SDL_CreateRGBSurface(SDL_SWSURFACE, VIDEOWIDTH, VIDEOHEIGHT,
+-	                                screen->format->BitsPerPixel, rMask, gMask, bMask, aMask);
+-
+-	ctx.mutex = SDL_CreateMutex();
+-
+-	/*
+-	 *  Initialise libVLC
+-	 */
+-	libvlc = libvlc_new(vlc_argc, vlc_argv);
+-	m = libvlc_media_new_path(libvlc, filename);
+-	mp = libvlc_media_player_new_from_media(m);
+-	libvlc_media_release(m);
+-
+-	libvlc_video_set_callbacks(mp, lock, unlock, display, &ctx);
+-	char format[40];
+-	sprintf(format, "RV%d", screen->format->BitsPerPixel);
+-	libvlc_video_set_format(mp, format, VIDEOWIDTH, VIDEOHEIGHT, VIDEOWIDTH*(screen->format->BitsPerPixel / 8));
+-	libvlc_media_player_play(mp);
+-
+-	/*
+-	 *  Main loop
+-	 */
++				break;
++			case 2:
++				*(Uint16 *)dst = pix;
++				break;
++			default:
++				*dst = pix;
++				break;
++			}
++			dst += bpp;
++		}
++	}
++	SDL_UnlockSurface(surf);
++}
++
++} //namespace
++
++bool play(const char *filename, SDL_Surface *screen, bool offOnFinish, bool audio)
++{
++	WebM webm;
++	if(not parseWebM(filename, webm)) {
++		fprintf(stderr, "Could not read the video \"%s\"\n", filename);
++		//not worth stopping the game over
++		return true;
++	}
++
++	vpx_codec_ctx_t codec;
++	if(vpx_codec_dec_init(&codec, vpx_codec_vp8_dx(), NULL, 0) != VPX_CODEC_OK) {
++		fprintf(stderr, "!vpx_codec_dec_init(): %s\n", vpx_codec_error(&codec));
++		return true;
++	}
++
++	SDL_Surface *frame = SDL_CreateRGBSurface(SDL_SWSURFACE, VIDEOWIDTH, VIDEOHEIGHT,
++	                                          screen->format->BitsPerPixel,
++	                                          screen->format->Rmask, screen->format->Gmask,
++	                                          screen->format->Bmask, 0);
++	SDL_FillRect(frame, NULL, SDL_MapRGB(frame->format, 0, 0, 0));
++
++	//audio only if the mixer runs at the stream's rate in 16 bit stereo
++	Audio a;
++	bool audioOn = false;
++	if(audio and not webm.audio.empty()) {
++		int freq, channels;
++		Uint16 format;
++		const Track *at = 0;
++		for(size_t i = 0; i < webm.tracks.size(); i++)
++			if(webm.tracks[i].type == 2 and strcmp(webm.tracks[i].codec, "A_VORBIS") == 0)
++				at = &webm.tracks[i];
++		if(at and Mix_QuerySpec(&freq, &format, &channels) and channels == 2 and format == AUDIO_S16SYS) {
++			a.webm = &webm;
++			a.next = 0;
++			a.pcmPos = 0;
++			a.paused = false;
++			a.done = false;
++			if(initVorbis(a, *at)) {
++				if(a.vi.rate == freq) {
++					Mix_HaltMusic();
++					Mix_HookMusic(audioHook, &a);
++					audioOn = true;
++				} else freeVorbis(a);
++			}
++		}
++		if(not audioOn)
++			fprintf(stderr, "%s: playing without sound\n", filename);
++	}
++
++	SDL_Rect rect;
+ 	rect.w = 0;
+ 	rect.h = 0;
+ 	rect.x = (int)((screen->w - VIDEOWIDTH) / 2);
+ 	rect.y = (int)((screen->h - VIDEOHEIGHT) / 2);
+ 
++	double msPerTick = webm.timecodeScale / 1000000.0;
++	size_t next = 0;
++	bool paused = false;
++	Uint32 pausedAt = 0;
++	Uint32 start = SDL_GetTicks();
++	SDL_Event event;
++
+ 	while(true) {
+ 		int action = 0;
+ 		bool stop = false;
+-		/* Keys: enter, escape (quit) */
+-		while(SDL_PollEvent(&event))  {
++		while(SDL_PollEvent(&event)) {
+ 			switch(event.type) {
+ 			case SDL_QUIT:
+ 				stop = true;
+@@ -160,39 +554,55 @@ bool play(const char *filename, SDL_Surface *screen, bool offOnFinish, bool audi
+ 			stop = true;
+ 			break;
+ 		case ' ':
+-			libvlc_media_player_pause(mp);
++			if(next < webm.video.size()) {
++				if(paused)
++					start += SDL_GetTicks() - pausedAt;
++				else pausedAt = SDL_GetTicks();
++				paused = not paused;
++				if(audioOn) {
++					SDL_LockAudio();
++					a.paused = paused;
++					SDL_UnlockAudio();
++				}
++			}
+ 			break;
+ 		}
+ 		if(stop)
+ 			break;
+ 
+-
+-		/* Blitting the surface does not prevent it from being locked and
+-		 * written to by another thread, so we use this additional mutex. */
+-		SDL_LockMutex(ctx.mutex);
+-		SDL_BlitSurface(ctx.surf, NULL, screen, &rect);
+-		SDL_UnlockMutex(ctx.mutex);
+-
+-		SDL_Flip(screen);
+-		SDL_Delay(10);
+-
+-		SDL_BlitSurface(empty, NULL, screen, &rect);
+-
+-		libvlc_state_t state = libvlc_media_player_get_state(mp);
+-		if(state == libvlc_Ended and offOnFinish)
+-			break;
++		if(not paused) {
++			//decode every frame that is due and show the newest
++			Uint32 now = SDL_GetTicks() - start;
++			bool gotFrame = false;
++			while(next < webm.video.size() and webm.video[next].time * msPerTick <= now) {
++				const Packet &pkt = webm.video[next++];
++				if(vpx_codec_decode(&codec, pkt.data, pkt.size, NULL, 0) != VPX_CODEC_OK)
++					continue;
++				vpx_codec_iter_t iter = NULL;
++				vpx_image_t *img;
++				while((img = vpx_codec_get_frame(&codec, &iter)) != NULL) {
++					if(img->fmt == VPX_IMG_FMT_I420) {
++						yuvToSurface(img, frame);
++						gotFrame = true;
++					}
++				}
++			}
++			if(gotFrame) {
++				SDL_BlitSurface(frame, NULL, screen, &rect);
++				SDL_Flip(screen);
++			}
++			if(next >= webm.video.size() and offOnFinish)
++				break;
++		}
++		SDL_Delay(5);
+ 	}
+ 
+-	/*
+-	 * Stop stream and clean up libVLC
+-	 */
+-	libvlc_media_player_stop(mp);
+-	libvlc_media_player_release(mp);
+-	libvlc_release(libvlc);
+-
+-	SDL_DestroyMutex(ctx.mutex);
+-	SDL_FreeSurface(ctx.surf);
+-	SDL_FreeSurface(empty);
++	if(audioOn) {
++		Mix_HookMusic(NULL, NULL);
++		freeVorbis(a);
++	}
++	vpx_codec_destroy(&codec);
++	SDL_FreeSurface(frame);
+ 
+ 	return true;
+ }
