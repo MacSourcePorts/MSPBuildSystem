@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Pinball Fantasies-*.dmg",
+        "sourcePortStub": "pfencore",
+        "buildType": 1
+    }
+]
