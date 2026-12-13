@@ -1,13 +1,15 @@
 # CWR (Arma: Cold War Assault Remastered source, BohemiaInteractive/CWR)
-# Built from the project's release tags (3.05 etc.); Buildbot passes the tag
-# it built as $2.
+# Built from the project's releases: upstream has no git tags, each release
+# is one commit on main titled with the version (3.05 etc.). Buildbot passes
+# that version as $2.
 #
 # The license's added terms forbid distributing a modified build under the
 # "ARMA" or "Operation Flashpoint" names, so the app is called CWR (the
 # repository's own name).
 
 # game/app specific values
-export APP_VERSION=$(git -C ../../cwr describe --tags --abbrev=0 2>/dev/null || echo "3.05")
+export APP_VERSION=$(git -C ../../cwr log --format=%s 2>/dev/null | grep -E '^[0-9]+([.][0-9]+)+$' | head -1)
+[ -n "$APP_VERSION" ] || export APP_VERSION="3.05"
 export PRODUCT_NAME="CWR"
 export PROJECT_NAME="cwr"
 export PORT_NAME="CWR"

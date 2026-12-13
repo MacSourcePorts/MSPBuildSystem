@@ -1,8 +1,11 @@
 # CWR (Arma: Cold War Assault Remastered source)
 
-# Project where we build based off of release tags from the project
-# (3.01, 3.03, 3.05...; no prefix, used as the version as is, which comes
-# from the MSP_RELEASE_VERSION line the build prints).
+# Project where we build based off of releases. Upstream has no git tags:
+# each release is one commit on main whose title is the version (3.01, 3.03,
+# 3.05...), so the newest commit titled like that is checked out and its
+# title used as the "tag" (the version comes from the MSP_RELEASE_VERSION
+# line the build prints). Other commits on main (issue templates etc.) don't
+# change that version, so the guard skips them.
 #
 # BohemiaInteractive/CWR is the released engine source (codename Poseidon),
 # with macOS support (SDL3, OpenGL 4.1, OpenAL Soft) merged from CWR-CE. The
@@ -50,7 +53,7 @@ change_source_list = [
         repourl='https://github.com/BohemiaInteractive/CWR',
         workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/workdirs/cwr"),
         project="cwr",
-        only_tags=True,
+        branches=["main"],
         pollInterval=3600  # Poll every hour
     )
 ]
@@ -67,17 +70,18 @@ cwr_factory.addStep(steps.Git(
 ))
 
 cwr_factory.addStep(steps.SetPropertyFromCommand(
-    command="git tag --list --sort=-v:refname | grep -E '^[0-9]+([.][0-9]+)+$' | head -1",
+    command="git log --format=%s | grep -E '^[0-9]+([.][0-9]+)+$' | head -1",
     workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/cwr"),
     property="cwr_latest_tag",
-    name="Fetch Latest cwr Tag",
+    name="Fetch Latest cwr Release",
     haltOnFailure=True
 ))
 
 cwr_factory.addStep(steps.ShellCommand(
-    command=["git", "checkout", util.Property('cwr_latest_tag')],
+    # the newest release commit (main may have newer non-release commits)
+    command="git checkout \"$(git log --format='%H %s' | awk '$2 ~ /^[0-9]+([.][0-9]+)+$/ {print $1; exit}')\"",
     workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/cwr"),
-    name="Checkout Latest Tag",
+    name="Checkout Latest Release",
     haltOnFailure=True,
     doStepIf=cwr_guard.should_build
 ))
