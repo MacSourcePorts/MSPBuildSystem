@@ -1,0 +1,566 @@
+diff --git a/apps/cwr/GameBase/GameBase.cpp b/apps/cwr/GameBase/GameBase.cpp
+index 15832c9..6c9c3d0 100644
+--- a/apps/cwr/GameBase/GameBase.cpp
++++ b/apps/cwr/GameBase/GameBase.cpp
+@@ -28,6 +28,9 @@
+ #include <windows.h>
+ #else
+ #include <unistd.h> // chdir
++#ifdef __APPLE__
++#include <SDL3/SDL.h>
++#endif
+ #endif
+ 
+ namespace Poseidon
+@@ -90,6 +93,32 @@ bool GameBase::ParseCommandLine(const char* commandLine)
+     const std::string& workDir = AppConfig::Instance().GetWorkingDirectory();
+     if (!workDir.empty())
+     {
++#ifdef __APPLE__
++        // MSP: create the data folder so it's there to copy the game into, and
++        // explain where the data goes if it's missing.
++        {
++            std::error_code ec;
++            std::filesystem::create_directories(workDir, ec);
++            const std::filesystem::path dir(workDir);
++            // the Remaster's fonts: the 2001 game's data has DTA etc. too, but
++            // not these, and the engine won't start without them
++            if (!std::filesystem::exists(dir / "fonts" / "cwr_body.ttf", ec) &&
++                !std::filesystem::exists(dir / "Fonts" / "cwr_body.ttf", ec))
++            {
++                SDL_Init(SDL_INIT_VIDEO);
++                Poseidon::Foundation::ShowStartupError(
++                    "Cold War Assault - Game Data Not Found",
++                    ("The Remastered game data was not found in:\n" + workDir +
++                     "\n\nCopy the Steam release of Arma: Cold War Assault (or the free Remaster "
++                     "Demo) into that folder: either the whole game folder, or just the contents "
++                     "of its \"Remastered\" folder (AddOns, BIN, Campaigns, DTA, fonts, Worlds "
++                     "and the rest).")
++                        .c_str());
++                m_startupExitCode = 2;
++                return false;
++            }
++        }
++#endif
+ #ifdef _WIN32
+         if (!SetCurrentDirectory(workDir.c_str()))
+ #else
+diff --git a/engine/Poseidon/Foundation/Platform/AppConfig.cpp b/engine/Poseidon/Foundation/Platform/AppConfig.cpp
+index c19c741..fff6fc1 100644
+--- a/engine/Poseidon/Foundation/Platform/AppConfig.cpp
++++ b/engine/Poseidon/Foundation/Platform/AppConfig.cpp
+@@ -795,6 +795,26 @@ void AppConfig::ParseCommandLine(int argc, char** argv)
+             _noBanner = !showBanner;
+             _noMenuScene = !showMenuScene;
+ 
++#ifdef __APPLE__
++            // MSP: launched from Finder the working directory is "/", so with no
++            // -C the game data is read from ~/Library/Application Support/ColdWarAssault:
++            // either the contents of the Steam Remaster's "Remastered" folder, or the
++            // whole Steam install, whose Remastered subfolder is then used (its top
++            // level is the 2001 game's data, which this engine can't run).
++            if (_workingDirectory.empty())
++            {
++                const char* home = std::getenv("HOME");
++                if (home && home[0] != '\0')
++                {
++                    _workingDirectory = std::string(home) + "/Library/Application Support/ColdWarAssault";
++                    std::error_code rec;
++                    const std::filesystem::path remastered = std::filesystem::path(_workingDirectory) / "Remastered";
++                    if (std::filesystem::exists(remastered / "DTA", rec) || std::filesystem::exists(remastered / "dta", rec))
++                        _workingDirectory = remastered.string();
++                }
++            }
++#endif
++
+             // --simulate <path> implies simulate mode + test mission
+             if (!_simulateMissionPath.empty())
+             {
+diff --git a/engine/Poseidon/Foundation/Platform/StartupError.cpp b/engine/Poseidon/Foundation/Platform/StartupError.cpp
+index 43421a4..ed5b70f 100644
+--- a/engine/Poseidon/Foundation/Platform/StartupError.cpp
++++ b/engine/Poseidon/Foundation/Platform/StartupError.cpp
+@@ -70,7 +70,7 @@ bool ShouldShowGuiError()
+ {
+     if (!ShouldWriteAutoLog())
+         return false;
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__) // MSP: macOS has no DISPLAY
+     // Headless (no display): the SDL box would fail; the stderr write covers it.
+     if (!EnvSet("DISPLAY") && !EnvSet("WAYLAND_DISPLAY"))
+         return false;
+diff --git a/engine/PoseidonGL33/EngineGL33_Queue.cpp b/engine/PoseidonGL33/EngineGL33_Queue.cpp
+index 400358c..3d1943f 100644
+--- a/engine/PoseidonGL33/EngineGL33_Queue.cpp
++++ b/engine/PoseidonGL33/EngineGL33_Queue.cpp
+@@ -1,5 +1,6 @@
+ #include <PoseidonGL33/EngineGL33.hpp>
+ #include <PoseidonGL33/GL33BindCache.hpp>
++#include <PoseidonGL33/GL33Stream.hpp>
+ #include <PoseidonGL33/TextureGL33.hpp>
+ #include <Poseidon/Graphics/Core/FanDecompose.hpp>
+ #include <Poseidon/Graphics/Core/GLCullState.hpp>
+@@ -110,14 +111,16 @@ void EngineGL33::FlushQueue(QueueGL33& queue, int index)
+         if (n + queue._indexBufferUsed <= IndexBufferLength && !queue._firstIndex)
+         {
+             indexOffset = queue._indexBufferUsed;
+-            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, indexOffset * sizeof(WORD), ibSize, triq._triangleQueue.Data());
++            // Append-only since the last orphan: no queued draw reads this range.
++            Poseidon::GL33Stream::WriteUnused(GL_ELEMENT_ARRAY_BUFFER, indexOffset * sizeof(WORD), ibSize,
++                                              triq._triangleQueue.Data());
+         }
+         else
+         {
+             queue._firstIndex = false;
+             indexOffset = 0;
+             glBufferData(GL_ELEMENT_ARRAY_BUFFER, IndexBufferLength * sizeof(WORD), nullptr, GL_DYNAMIC_DRAW);
+-            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, ibSize, triq._triangleQueue.Data());
++            Poseidon::GL33Stream::WriteUnused(GL_ELEMENT_ARRAY_BUFFER, 0, ibSize, triq._triangleQueue.Data());
+         }
+         queue._indexBufferUsed = indexOffset + n;
+ 
+@@ -444,7 +447,9 @@ void EngineGL33::UploadPendingVertices()
+         return;
+     const int first = _vboUploadedVerts;
+     glBindBuffer(GL_ARRAY_BUFFER, _vbo);
+-    glBufferSubData(GL_ARRAY_BUFFER, first * sizeof(TLVertex), (used - first) * sizeof(TLVertex), &_vboMirror[first]);
++    // Append-only since the last orphan: no queued draw reads this range.
++    Poseidon::GL33Stream::WriteUnused(GL_ARRAY_BUFFER, first * sizeof(TLVertex), (used - first) * sizeof(TLVertex),
++                                      &_vboMirror[first]);
+     _vboUploadedVerts = used;
+ }
+ 
+diff --git a/engine/PoseidonGL33/EngineGL33_Shaders.cpp b/engine/PoseidonGL33/EngineGL33_Shaders.cpp
+index d7abc1c..ddf2e5b 100644
+--- a/engine/PoseidonGL33/EngineGL33_Shaders.cpp
++++ b/engine/PoseidonGL33/EngineGL33_Shaders.cpp
+@@ -1,6 +1,7 @@
+ #include <Poseidon/Core/Application.hpp>
+ #include <PoseidonGL33/EngineGL33.hpp>
+ #include <PoseidonGL33/GL33BindCache.hpp>
++#include <PoseidonGL33/GL33Stream.hpp>
+ #include <Poseidon/Core/Global.hpp>
+ #include <Poseidon/World/Scene/Scene.hpp>
+ #include <Poseidon/World/Scene/Camera/Camera.hpp>
+@@ -775,40 +776,49 @@ static GLuint LinkGLProgram(GLuint vs, GLuint fs, const char* name)
+ static float s_vsShadow[280] = {}; // 70 vec4 slots — through SlotLightVP (c66-c69)
+ static float s_psShadow[108] = {}; // 27 vec4 slots — c8-c23 cascadeVP[4], c24 splits, c25 ctl, c26 camFwd
+ 
+-static GLuint s_vsUBO = 0;
+-static GLuint s_worldUBO = 0;
+-static GLuint s_psUBO = 0;
++// MacSourcePorts: the uniform blocks are streamed through rings (see
++// GL33Stream.hpp) -- Apple's GL submits the command buffer on every in-place
++// update of a buffer that queued draws still use.
++static Poseidon::GL33Stream::UboRing s_vsRing;    // binding 0
++static Poseidon::GL33Stream::UboRing s_worldRing; // binding 2
++static Poseidon::GL33Stream::UboRing s_psRing;    // binding 1
++static constexpr int kWorldSlots = 256;
++static float s_worldShadow[kWorldSlots * 16] = {};
++static int s_worldUploaded = 0; // slots of s_worldShadow in the bound block
++static bool s_psReset = true;   // PS ring (re)created: the next flush must push
++static bool s_vsReset = true;   // same for the VS ring
++static float s_vsUploaded[sizeof(s_vsShadow) / sizeof(float)] = {};
+ 
+ void EngineGL33::FlushVSConstants()
+ {
+-    if (!s_vsUBO)
++    if (!s_vsRing.Valid())
+         return;
+-    // glBindBufferBase is sticky — done once at UBO creation in
+-    // InitVertexShaders.  Per-flush we only update buffer contents.
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_vsUBO);
+-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(s_vsShadow), s_vsShadow);
++    // Every push costs a map, so skip it when the bound copy is current.
++    if (!s_vsReset && memcmp(s_vsUploaded, s_vsShadow, sizeof(s_vsShadow)) == 0)
++        return;
++    s_vsRing.Push(s_vsShadow, sizeof(s_vsShadow));
++    memcpy(s_vsUploaded, s_vsShadow, sizeof(s_vsShadow));
++    s_vsReset = false;
+ }
+ 
+ void EngineGL33::FlushPSConstants()
+ {
+-    if (!s_psUBO)
++    if (!s_psRing.Valid())
+         return;
+     // EmitDraw flushes per draw call but PS-side constants rarely change
+     // between draws of the same section run — skip the 432-byte upload when
+     // the shadow copy matches what the current UBO already holds (a memcmp is
+     // ~50 ns vs a glBufferSubData with implicit-sync risk on an in-use buffer).
+-    // Alt+Enter/reset recreates s_psUBO; the new buffer starts empty even when
+-    // the CPU shadow copy has not changed, so the cache must be keyed by UBO id.
++    // Alt+Enter/reset recreates the PS ring; the new buffer starts empty even
++    // when the CPU shadow copy has not changed, hence s_psReset.
+     static float s_psUploaded[sizeof(s_psShadow) / sizeof(float)] = {};
+     static bool s_psEverUploaded = false;
+-    static GLuint s_psUploadedUBO = 0;
+-    if (s_psEverUploaded && s_psUploadedUBO == s_psUBO && memcmp(s_psUploaded, s_psShadow, sizeof(s_psShadow)) == 0)
++    if (s_psEverUploaded && !s_psReset && memcmp(s_psUploaded, s_psShadow, sizeof(s_psShadow)) == 0)
+         return;
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_psUBO);
+-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(s_psShadow), s_psShadow);
++    s_psRing.Push(s_psShadow, sizeof(s_psShadow));
+     memcpy(s_psUploaded, s_psShadow, sizeof(s_psShadow));
+     s_psEverUploaded = true;
+-    s_psUploadedUBO = s_psUBO;
++    s_psReset = false;
+ }
+ 
+ void EngineGL33::UploadPSConstant(int reg, const float* data)
+@@ -830,18 +840,14 @@ void EngineGL33::InitVertexShaders()
+ 
+     // Bind the VS UBO to base 0 once; subsequent FlushVSConstants only
+     // update buffer contents.
+-    glGenBuffers(1, &s_vsUBO);
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_vsUBO);
+-    glBufferData(GL_UNIFORM_BUFFER, sizeof(s_vsShadow), nullptr, GL_DYNAMIC_DRAW);
+-    glBindBufferBase(GL_UNIFORM_BUFFER, 0, s_vsUBO);
++    s_vsRing.Init(0, sizeof(s_vsShadow), 4 * 1024 * 1024);
++    s_vsReset = true;
+ 
+     // WorldInstances array UBO (binding 2) — 256 mat4 = 16 KB, the GL 3.3
+     // minimum guaranteed UBO size. Slot 0 = the classic per-draw world
+     // matrix; instanced batches fill 0..N-1.
+-    glGenBuffers(1, &s_worldUBO);
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_worldUBO);
+-    glBufferData(GL_UNIFORM_BUFFER, 256 * 64, nullptr, GL_DYNAMIC_DRAW);
+-    glBindBufferBase(GL_UNIFORM_BUFFER, 2, s_worldUBO);
++    s_worldRing.Init(2, kWorldSlots * 64, 4 * 1024 * 1024);
++    s_worldUploaded = 0;
+ 
+     _vertexShaderSel = VSNone;
+ }
+@@ -863,11 +869,8 @@ void EngineGL33::DeinitVertexShaders()
+         glDeleteShader(s_vsShadowObj);
+         s_vsShadowObj = 0;
+     }
+-    if (s_vsUBO)
+-    {
+-        glDeleteBuffers(1, &s_vsUBO);
+-        s_vsUBO = 0;
+-    }
++    s_vsRing.Destroy();
++    s_worldRing.Destroy();
+ }
+ 
+ void EngineGL33::SelectVertexShader(VertexShaderID vs)
+@@ -1085,12 +1088,13 @@ void EngineGL33::UploadVSViewConstants(const FrameState& frame)
+ 
+ void EngineGL33::UploadWorldInstances(const float* matrices, int count)
+ {
+-    if (!s_worldUBO || count <= 0)
++    if (!s_worldRing.Valid() || count <= 0)
+         return;
+-    if (count > 256)
+-        count = 256;
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_worldUBO);
+-    glBufferSubData(GL_UNIFORM_BUFFER, 0, count * 64, matrices);
++    if (count > kWorldSlots)
++        count = kWorldSlots;
++    memcpy(s_worldShadow, matrices, count * 64);
++    s_worldRing.Push(s_worldShadow, count * 64);
++    s_worldUploaded = count;
+ }
+ 
+ void EngineGL33::UploadVSWorldMatrix(const float worldMatrix[16])
+@@ -1098,20 +1102,25 @@ void EngineGL33::UploadVSWorldMatrix(const float worldMatrix[16])
+     memcpy(s_vsShadow + VSConst::SlotWorld * 4, worldMatrix, 64);
+     // Shaders read the world matrix from WorldInstances slot 0 (effort 08);
+     // the VSConstants world member stays as std140 padding.
+-    if (s_worldUBO)
++    if (s_worldRing.Valid())
+     {
+-        glBindBuffer(GL_UNIFORM_BUFFER, s_worldUBO);
+-        glBufferSubData(GL_UNIFORM_BUFFER, 0, 64, worldMatrix);
++        // Each push is a new copy of the block, so it has to carry the
++        // instance matrices an instanced run still reads (slot 0 = this
++        // matrix, the rest as UploadWorldInstances left them). Skip the push
++        // when the bound block already holds all that.
++        const int need = _instCount > 1 ? (_instCount < kWorldSlots ? _instCount : kWorldSlots) : 1;
++        if (s_worldUploaded >= need && memcmp(s_worldShadow, worldMatrix, 64) == 0)
++            return;
++        memcpy(s_worldShadow, worldMatrix, 64);
++        s_worldRing.Push(s_worldShadow, need * 64);
++        s_worldUploaded = need;
+         return;
+     }
+     // Per-draw path: only the world matrix changed — upload its 64 bytes
+     // instead of the whole 1120-byte block (5k draws/frame at high view
+     // distance made the full flush the dominant submission cost). Other
+     // writers (materials, lights, cascade VPs) still flush the full block.
+-    if (!s_vsUBO)
+-        return;
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_vsUBO);
+-    glBufferSubData(GL_UNIFORM_BUFFER, VSConst::SlotWorld * 4 * sizeof(float), 64, s_vsShadow + VSConst::SlotWorld * 4);
++    FlushVSConstants();
+ }
+ 
+ void EngineGL33::UploadVSMaterialConstants(const TLMaterial& mat, bool sunEnabled)
+@@ -1592,10 +1601,8 @@ void EngineGL33::InitPixelShaders()
+ 
+     // Bind the PS UBO to base 1 once; subsequent FlushPSConstants only
+     // update buffer contents.
+-    glGenBuffers(1, &s_psUBO);
+-    glBindBuffer(GL_UNIFORM_BUFFER, s_psUBO);
+-    glBufferData(GL_UNIFORM_BUFFER, sizeof(s_psShadow), nullptr, GL_DYNAMIC_DRAW);
+-    glBindBufferBase(GL_UNIFORM_BUFFER, 1, s_psUBO);
++    s_psRing.Init(1, sizeof(s_psShadow), 4 * 1024 * 1024);
++    s_psReset = true;
+ 
+     {
+         _psConstants = PSConstants{};
+@@ -1750,11 +1757,7 @@ void EngineGL33::DeinitPixelShaders()
+             s_fsObjects[i] = 0;
+         }
+ 
+-    if (s_psUBO)
+-    {
+-        glDeleteBuffers(1, &s_psUBO);
+-        s_psUBO = 0;
+-    }
++    s_psRing.Destroy();
+ }
+ 
+ void EngineGL33::DoSelectPixelShader(PixelShaderID ps, PixelShaderMode mode, PixelShaderSpecular spec)
+diff --git a/engine/PoseidonGL33/GL33Stream.cpp b/engine/PoseidonGL33/GL33Stream.cpp
+new file mode 100644
+index 0000000..06f6976
+--- /dev/null
++++ b/engine/PoseidonGL33/GL33Stream.cpp
+@@ -0,0 +1,137 @@
++#include <PoseidonGL33/GL33Stream.hpp>
++#include <Poseidon/Foundation/Framework/Log.hpp>
++
++#include <cstdlib>
++#include <cstring>
++
++namespace Poseidon
++{
++namespace GL33Stream
++{
++
++namespace
++{
++Mode ReadMode()
++{
++#ifdef __APPLE__
++    Mode mode = Mode::Map;
++#else
++    Mode mode = Mode::SubData;
++#endif
++    if (const char* env = std::getenv("CWR_GL_STREAM"))
++    {
++        if (std::strcmp(env, "map") == 0)
++            mode = Mode::Map;
++        else if (std::strcmp(env, "orphan") == 0)
++            mode = Mode::Orphan;
++        else if (std::strcmp(env, "subdata") == 0)
++            mode = Mode::SubData;
++    }
++    static const char* const names[] = {"map", "orphan", "subdata"};
++    LOG_INFO(Graphics, "GL33: buffer streaming: {}", names[static_cast<int>(mode)]);
++    return mode;
++}
++} // namespace
++
++Mode GetMode()
++{
++    static const Mode mode = ReadMode();
++    return mode;
++}
++
++void WriteUnused(GLenum target, GLintptr offset, GLsizeiptr len, const void* data)
++{
++    if (len <= 0)
++        return;
++    if (GetMode() == Mode::Map)
++    {
++        void* p = glMapBufferRange(target, offset, len, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
++        if (p)
++        {
++            std::memcpy(p, data, static_cast<size_t>(len));
++            glUnmapBuffer(target);
++            return;
++        }
++    }
++    glBufferSubData(target, offset, len, data);
++}
++
++void UboRing::Init(GLuint binding, GLsizeiptr blockSize, GLsizeiptr ringSize)
++{
++    Destroy();
++    _binding = binding;
++    _blockSize = blockSize;
++    _head = 0;
++    glGenBuffers(1, &_buf);
++    glBindBuffer(GL_UNIFORM_BUFFER, _buf);
++    if (GetMode() == Mode::Map)
++    {
++        GLint align = 0;
++        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
++        _align = align > 0 ? align : 256;
++        _ringSize = ringSize < blockSize ? blockSize : ringSize;
++        glBufferData(GL_UNIFORM_BUFFER, _ringSize, nullptr, GL_STREAM_DRAW);
++        glBindBufferRange(GL_UNIFORM_BUFFER, _binding, _buf, 0, _blockSize);
++    }
++    else
++    {
++        _ringSize = blockSize;
++        glBufferData(GL_UNIFORM_BUFFER, _blockSize, nullptr, GL_DYNAMIC_DRAW);
++        glBindBufferBase(GL_UNIFORM_BUFFER, _binding, _buf);
++    }
++}
++
++void UboRing::Destroy()
++{
++    if (_buf)
++    {
++        glDeleteBuffers(1, &_buf);
++        _buf = 0;
++    }
++}
++
++void UboRing::Push(const void* data, GLsizeiptr len)
++{
++    if (!_buf || len <= 0)
++        return;
++    if (len > _blockSize)
++        len = _blockSize;
++    glBindBuffer(GL_UNIFORM_BUFFER, _buf);
++    switch (GetMode())
++    {
++        case Mode::Map:
++        {
++            GLintptr off = (_head + _align - 1) / _align * _align;
++            if (off + _blockSize > _ringSize)
++            {
++                // Out of ring: fresh storage; the old one lives on until the
++                // queued draws that read it are done.
++                glBufferData(GL_UNIFORM_BUFFER, _ringSize, nullptr, GL_STREAM_DRAW);
++                off = 0;
++            }
++            WriteUnused(GL_UNIFORM_BUFFER, off, len, data);
++            glBindBufferRange(GL_UNIFORM_BUFFER, _binding, _buf, off, _blockSize);
++            // Only the written part is reserved: the bound range runs on into
++            // space later pushes write, which this block's draws never read.
++            _head = off + len;
++            break;
++        }
++        case Mode::Orphan:
++            if (len == _blockSize)
++            {
++                glBufferData(GL_UNIFORM_BUFFER, _blockSize, data, GL_STREAM_DRAW);
++            }
++            else
++            {
++                glBufferData(GL_UNIFORM_BUFFER, _blockSize, nullptr, GL_STREAM_DRAW);
++                glBufferSubData(GL_UNIFORM_BUFFER, 0, len, data);
++            }
++            break;
++        case Mode::SubData:
++            glBufferSubData(GL_UNIFORM_BUFFER, 0, len, data);
++            break;
++    }
++}
++
++} // namespace GL33Stream
++} // namespace Poseidon
+diff --git a/engine/PoseidonGL33/GL33Stream.hpp b/engine/PoseidonGL33/GL33Stream.hpp
+new file mode 100644
+index 0000000..119ca78
+--- /dev/null
++++ b/engine/PoseidonGL33/GL33Stream.hpp
+@@ -0,0 +1,60 @@
++#pragma once
++
++// Streaming buffer uploads for the GL33 backend (MacSourcePorts).
++//
++// Apple's OpenGL (on Metal) turns a glBufferSubData into a buffer that queued
++// draws still reference into a full command-buffer submit, so the backend's
++// per-draw uniform updates cost a submit each (70% of the frame at mission
++// start on an M1 Max). Here writes go to buffer ranges no queued draw uses,
++// through unsynchronized maps, and the uniform blocks are bound from a ring.
++//
++// CWR_GL_STREAM picks the method: "map" (unsynchronized map, the default on
++// macOS), "orphan" (fresh storage per uniform update) or "subdata"
++// (upstream's in-place updates, the default elsewhere).
++
++#include <glad/gl.h>
++
++namespace Poseidon
++{
++namespace GL33Stream
++{
++
++enum class Mode
++{
++    Map,
++    Orphan,
++    SubData
++};
++
++Mode GetMode();
++
++// Write into the buffer bound to `target` at a range no queued draw reads
++// (the caller guarantees that, e.g. append-only ring space since the last
++// orphan).
++void WriteUnused(GLenum target, GLintptr offset, GLsizeiptr len, const void* data);
++
++// A uniform block bound to `binding` from a ring buffer. Each Push writes a
++// new copy of the block and binds it; the previous copies stay intact for the
++// draws already queued against them.
++class UboRing
++{
++public:
++    void Init(GLuint binding, GLsizeiptr blockSize, GLsizeiptr ringSize);
++    void Destroy();
++    // Writes len (<= blockSize) bytes from the block's start; the rest of the
++    // bound range is undefined, so the shader must only read what was written.
++    void Push(const void* data, GLsizeiptr len);
++    bool Valid() const { return _buf != 0; }
++    GLuint Buffer() const { return _buf; }
++
++private:
++    GLuint _buf = 0;
++    GLuint _binding = 0;
++    GLsizeiptr _blockSize = 0;
++    GLsizeiptr _ringSize = 0;
++    GLintptr _head = 0;
++    GLint _align = 256;
++};
++
++} // namespace GL33Stream
++} // namespace Poseidon
+diff --git a/engine/PoseidonOpenAL/OpenALRuntime.hpp b/engine/PoseidonOpenAL/OpenALRuntime.hpp
+index 352f99b..759affa 100644
+--- a/engine/PoseidonOpenAL/OpenALRuntime.hpp
++++ b/engine/PoseidonOpenAL/OpenALRuntime.hpp
+@@ -144,7 +144,11 @@ inline bool TryLoadModule()
+         return false;
+     }
+ #elif __APPLE__
+-    ModuleHandle() = dlopen("libopenal.dylib", RTLD_NOW | RTLD_LOCAL);
++    // MSP: the app bundle's own OpenAL Soft first. A bare name would find
++    // /usr/local/lib's or one in the working directory (the game data folder).
++    ModuleHandle() = dlopen("@executable_path/../Frameworks/libopenal.1.dylib", RTLD_NOW | RTLD_LOCAL);
++    if (ModuleHandle() == nullptr)
++        ModuleHandle() = dlopen("libopenal.dylib", RTLD_NOW | RTLD_LOCAL);
+     if (ModuleHandle() == nullptr)
+     {
+         SetError("libopenal.dylib is not available");
+diff --git a/vcpkg.json b/vcpkg.json
+index 9efc71f..14a7da7 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -33,6 +33,10 @@
+   ],
+   "builtin-baseline": "170bd3bfb152a1795b67b5c2190ab7d899fc9971",
+   "overrides": [
++    {
++      "name": "fmt",
++      "version": "11.2.0"
++    },
+     {
+       "name": "imgui",
+       "version": "1.92.8",

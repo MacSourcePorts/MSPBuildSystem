@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "CWR-*.dmg",
+        "sourcePortStub": "cwr",
+        "buildType": 1
+    }
+]
