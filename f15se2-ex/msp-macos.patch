@@ -1,0 +1,55 @@
+diff --git a/GenerateVersion.cmake b/GenerateVersion.cmake
+index 5d78ace..1ddae9f 100755
+--- a/GenerateVersion.cmake
++++ b/GenerateVersion.cmake
+@@ -1,6 +1,6 @@
+ # Get version from Git. If not a git repo or no tags, fallback gracefully.
+ execute_process(
+-    COMMAND git describe --tags --always --dirty
++    COMMAND git describe --tags --always
+     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+     OUTPUT_VARIABLE GIT_VERSION
+     OUTPUT_STRIP_TRAILING_WHITESPACE
+diff --git a/src/f15.c b/src/f15.c
+index 1b5d862..e8dea94 100644
+--- a/src/f15.c
++++ b/src/f15.c
+@@ -83,6 +83,18 @@ void usage(int errcode) {
+ int main(int argc, char *argv[]) {
+     int16 showIntro = 1;
+     log_set_app("f15");
++#ifdef __APPLE__
++    /* MSP: the game files (and the HallFame roster the game writes) live in
++     * ~/Library/Application Support/F15StrikeEagle2; F15SE2_DIR and --game
++     * still override it. SDL_GetPrefPath creates the folder. */
++    {
++        char *prefPath = SDL_GetPrefPath(NULL, "F15StrikeEagle2");
++        if (prefPath) {
++            setGamePath(prefPath);
++            SDL_free(prefPath);
++        }
++    }
++#endif
+     if (!setGamePath(getenv("F15SE2_DIR"))) goto shutdown;
+     /* process cmdline args */
+     for (int i = 1; i < argc; ++i) {
+diff --git a/src/shared/file_io.c b/src/shared/file_io.c
+index 94005a1..5056044 100644
+--- a/src/shared/file_io.c
++++ b/src/shared/file_io.c
+@@ -199,8 +199,15 @@ bool verifyGameAssets() {
+         const string pathStr = resolveCasePath(a.filename.c_str(), true);
+         Uint32 crc = 0;
+         if (pathStr.empty()) {
++#ifdef __APPLE__
++            const string msg = "Could not find the F-15 Strike Eagle II game file "
++                + a.filename + ".\n\nCopy all the files of the DOS game (version 451.03, "
++                "with the Operation Desert Storm scenario disk) into this folder:\n\n"
++                + gamePath.string();
++#else
+             const string msg = "Could not find asset file " + a.filename
+                 + " in game directory: " + gamePath.string();
++#endif
+             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Initialization failed",
+                 msg.c_str(), NULL);
+             return false;

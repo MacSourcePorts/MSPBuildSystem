@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "f15se2-ex-*.dmg",
+        "sourcePortStub": "f15se2ex",
+        "buildType": 1
+    }
+]
