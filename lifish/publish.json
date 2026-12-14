@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "BOOM Remake-*.dmg",
+        "sourcePortStub": "boomremake",
+        "buildType": 1
+    }
+]
