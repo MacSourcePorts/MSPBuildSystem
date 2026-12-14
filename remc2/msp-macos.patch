@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e684aa525..b43e29c1d 100644
+index 54184d148..eea148723 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -297,8 +297,11 @@ endif ()
+@@ -312,8 +312,11 @@ endif ()
  
  # remc2 and tests
  add_subdirectory(remc2)
@@ -17,7 +17,7 @@ index e684aa525..b43e29c1d 100644
      find_package(GTest REQUIRED)
      add_subdirectory(remc2-unit-test)
 diff --git a/remc1/Mc1Main.cpp b/remc1/Mc1Main.cpp
-index 71376bc30..f5f439558 100644
+index ec0f8eeaa..681dabc2e 100644
 --- a/remc1/Mc1Main.cpp
 +++ b/remc1/Mc1Main.cpp
 @@ -19,6 +19,9 @@
@@ -42,7 +42,7 @@ index 71376bc30..f5f439558 100644
  	// port: the screen buffer of MC2 (support_begin, without its MC2 tables) for the work screen (pdwScreenBuffer_351628):
  	// big enough for every game resolution, with room either side for the sprites drawn past the edges. Released also when
 diff --git a/remc2-configurator/CMakeLists.txt b/remc2-configurator/CMakeLists.txt
-index 2398b78fd..4465ac751 100644
+index 79ac8427a..9e3d8d030 100644
 --- a/remc2-configurator/CMakeLists.txt
 +++ b/remc2-configurator/CMakeLists.txt
 @@ -8,6 +8,8 @@ set(SOURCE_FILES_CONFIGURATOR
@@ -54,7 +54,7 @@ index 2398b78fd..4465ac751 100644
  	"SettingsDialog.cpp"
  	"SettingsDialog.h"
  	"LaunchOptionsDialog.cpp"
-@@ -67,6 +69,7 @@ target_link_libraries(${CONFIGURATOR_TARGET} PUBLIC
+@@ -70,6 +72,7 @@ target_link_libraries(${CONFIGURATOR_TARGET} PUBLIC
  
  target_include_directories(${CONFIGURATOR_TARGET} PUBLIC
      "../spdlog/include"
@@ -63,7 +63,7 @@ index 2398b78fd..4465ac751 100644
  
  if (APPLE)
 diff --git a/remc2-configurator/GameFilesDialog.cpp b/remc2-configurator/GameFilesDialog.cpp
-index d231f75df..a32148a4e 100644
+index 08633f866..140f92955 100644
 --- a/remc2-configurator/GameFilesDialog.cpp
 +++ b/remc2-configurator/GameFilesDialog.cpp
 @@ -1,13 +1,18 @@
@@ -86,21 +86,22 @@ index d231f75df..a32148a4e 100644
  };
  
 diff --git a/remc2-configurator/LaunchOptionsDialog.cpp b/remc2-configurator/LaunchOptionsDialog.cpp
-index e3859b3a8..a247006c7 100644
+index 88b20dbb3..7f39ec0b7 100644
 --- a/remc2-configurator/LaunchOptionsDialog.cpp
 +++ b/remc2-configurator/LaunchOptionsDialog.cpp
-@@ -1,11 +1,17 @@
+@@ -1,12 +1,18 @@
  #include "LaunchOptionsDialog.h"
 +#ifdef __APPLE__
 +#include "../remc2/portability/msp_macos.h"
 +#endif
  
  const LaunchOptionsDialog::GameOption LaunchOptionsDialog::s_games[] = {
+ 	// MC1 and Hidden Worlds: 50 levels (0-49, 50 is the outro); MC2: 25 levels
 +#if !defined(__APPLE__) || MSP_MC1_ENABLED // see msp_macos.h
- 	{ "Magic Carpet", "mc1" },
- 	{ "Magic Carpet Hidden Worlds", "mc1hw" },
+ 	{ "Magic Carpet", "mc1", 49 },
+ 	{ "Magic Carpet Hidden Worlds", "mc1hw", 49 },
 +#endif
- 	{ "Magic Carpet 2", "mc2" },
+ 	{ "Magic Carpet 2", "mc2", 24 },
  };
 -static constexpr int kDefaultGame = 2; // Magic Carpet 2, as the game without --game
 +// the default game is the last, Magic Carpet 2, as the game without --game
@@ -108,6 +109,19 @@ index e3859b3a8..a247006c7 100644
  
  LaunchOptionsDialog::LaunchOptionsDialog(wxWindow* parent, std::string launchArguments)
  	: wxDialog(parent, wxID_ANY, "Launch Options", wxDefaultPosition, wxSize(430, 500),
+@@ -405,7 +411,11 @@ void LaunchOptionsDialog::OnBrowseMap(wxCommandEvent&)
+ 	// the maps of the selected game first (the filters 1-3 in the order of s_games)
+ 	const int selection = m_game->GetSelection();
+ 	if (selection != wxNOT_FOUND)
+-		dlg.SetFilterIndex(selection + 1);
++	{
++		// by the game's argument, as the Mac build can leave MC1 and HW out of s_games
++		const std::string game = s_games[selection].argument;
++		dlg.SetFilterIndex(game == "mc1" ? 1 : game == "mc1hw" ? 2 : 3);
++	}
+ 	if (dlg.ShowModal() == wxID_OK)
+ 		m_customMap->SetValue(dlg.GetPath());
+ }
 diff --git a/remc2-configurator/MainFrame.cpp b/remc2-configurator/MainFrame.cpp
 index 0fa9f6f48..fdf14a79a 100644
 --- a/remc2-configurator/MainFrame.cpp
@@ -345,10 +359,10 @@ index fb9ac9bfd..ac6d1a356 100644
  }
  
 diff --git a/remc2-editor/CMakeLists.txt b/remc2-editor/CMakeLists.txt
-index dc70f396d..839d38561 100644
+index 249cfb03a..7cdee16c5 100644
 --- a/remc2-editor/CMakeLists.txt
 +++ b/remc2-editor/CMakeLists.txt
-@@ -101,6 +101,7 @@ set(SOURCE_FILES_EDITOR
+@@ -147,6 +147,7 @@ set(SOURCE_FILES_EDITOR
      "../remc2/portability/fcaseopen.cpp"
      "../remc2/portability/fcaseopen.h"
      "../remc2/portability/port_filesystem.cpp"
@@ -357,10 +371,10 @@ index dc70f396d..839d38561 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2-regression-test/CMakeLists.txt b/remc2-regression-test/CMakeLists.txt
-index d23037ffe..720d7217d 100644
+index f9d246a6a..324e364c2 100644
 --- a/remc2-regression-test/CMakeLists.txt
 +++ b/remc2-regression-test/CMakeLists.txt
-@@ -138,6 +138,7 @@ set(SOURCE_FILES_REGRESSIONTESTS
+@@ -143,6 +143,7 @@ set(SOURCE_FILES_REGRESSIONTESTS
      "../remc2/portability/fcaseopen.cpp"
      "../remc2/portability/fcaseopen.h"
      "../remc2/portability/port_filesystem.cpp"
@@ -369,10 +383,10 @@ index d23037ffe..720d7217d 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2-unit-test/CMakeLists.txt b/remc2-unit-test/CMakeLists.txt
-index 25dda1625..3e746f4ca 100644
+index 5cbacad21..200514239 100644
 --- a/remc2-unit-test/CMakeLists.txt
 +++ b/remc2-unit-test/CMakeLists.txt
-@@ -111,6 +111,7 @@ set(SOURCE_FILES_UNITTESTS_DEPENDENCIES
+@@ -157,6 +157,7 @@ set(SOURCE_FILES_UNITTESTS_DEPENDENCIES
      "../remc2/portability/fcaseopen.cpp"
      "../remc2/portability/fcaseopen.h"
      "../remc2/portability/port_filesystem.cpp"
@@ -381,10 +395,10 @@ index 25dda1625..3e746f4ca 100644
      "../remc2/portability/InputRecorder.cpp"
      "../remc2/portability/InputRecorder.h"
 diff --git a/remc2/CMakeLists.txt b/remc2/CMakeLists.txt
-index 6288dfdd5..aeed2e828 100644
+index 1bc503bbc..e9b4b28d5 100644
 --- a/remc2/CMakeLists.txt
 +++ b/remc2/CMakeLists.txt
-@@ -198,6 +198,8 @@ set(SOURCE_FILES__portability
+@@ -199,6 +199,8 @@ set(SOURCE_FILES__portability
      "portability/port_net.h"
      "portability/port_filesystem.cpp"
      "portability/port_filesystem.h"
@@ -394,10 +408,10 @@ index 6288dfdd5..aeed2e828 100644
      "portability/InputRecorder.h"
      "portability/port_outputs.cpp"
 diff --git a/remc2/engine/read_config.cpp b/remc2/engine/read_config.cpp
-index 3b441ae70..4154355cf 100644
+index 723821f23..80dcae968 100644
 --- a/remc2/engine/read_config.cpp
 +++ b/remc2/engine/read_config.cpp
-@@ -20,6 +20,9 @@
+@@ -21,6 +21,9 @@
  #endif
  
  #include "../portability/port_filesystem.h"
@@ -407,7 +421,7 @@ index 3b441ae70..4154355cf 100644
  #include "../portability/port_sdl_sound.h"
  #include "../portability/port_time.h"
  
-@@ -134,6 +137,10 @@ std::string findConfigFile() {
+@@ -150,6 +153,10 @@ std::string findConfigFile() {
  		config_locations.push_back(CommandLineParams.GetConfigFilePath());
  	}
  	else {
@@ -418,7 +432,7 @@ index 3b441ae70..4154355cf 100644
  #if defined(__linux__) || defined(__APPLE__)
  		auto env_home_dir = std::getenv("HOME");
  		auto env_xdg_config_home_dir = std::getenv("XDG_CONFIG_HOME");
-@@ -157,6 +164,9 @@ std::string findConfigFile() {
+@@ -173,6 +180,9 @@ std::string findConfigFile() {
  		}
  #endif //__linux__
  		config_locations.push_back(get_exe_path() + "/config.json");
@@ -958,10 +972,10 @@ index d1abb5602..f77c9131e 100644
  	std::string file_found;
  
 diff --git a/remc2/portability/port_sdl_vga_mouse.cpp b/remc2/portability/port_sdl_vga_mouse.cpp
-index 63e813cf2..bb7c8f5ec 100644
+index 3563f4898..61ff632b8 100644
 --- a/remc2/portability/port_sdl_vga_mouse.cpp
 +++ b/remc2/portability/port_sdl_vga_mouse.cpp
-@@ -267,6 +267,17 @@ void CreateWindowAndSurfaces(const SDL_Rect& display, int gameResWidth, int game
+@@ -269,6 +269,17 @@ void CreateWindowAndSurfaces(const SDL_Rect& display, int gameResWidth, int game
  
  	ToggleFullscreen(!startWindowed);
  
