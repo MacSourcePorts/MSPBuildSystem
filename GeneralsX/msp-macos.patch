@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index bca63ba39..68932e92f 100644
+index 2181a8bcd..6a877bf75 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -178,6 +178,11 @@ if(RTS_BUILD_ZEROHOUR)
+@@ -180,6 +180,11 @@ if(RTS_BUILD_ZEROHOUR)
      add_subdirectory(GeneralsMD)
      if(TARGET sage_patch)
          add_dependencies(z_generals sage_patch)
@@ -12,9 +12,9 @@ index bca63ba39..68932e92f 100644
 +            target_link_libraries(z_generals PRIVATE sage_patch)
 +        endif()
      endif()
-     add_dependencies(z_generals generalsx_big)
- endif()
-@@ -186,6 +191,11 @@ if(RTS_BUILD_GENERALS)
+     if(TARGET dxvk_d3d8_install)
+         add_dependencies(z_generals dxvk_d3d8_install)
+@@ -191,6 +196,11 @@ if(RTS_BUILD_GENERALS)
      add_subdirectory(Generals)
      if(TARGET sage_patch)
          add_dependencies(g_generals sage_patch)
@@ -24,8 +24,8 @@ index bca63ba39..68932e92f 100644
 +            target_link_libraries(g_generals PRIVATE sage_patch)
 +        endif()
      endif()
-     add_dependencies(g_generals generalsx_big)
- endif()
+     if(TARGET dxvk_d3d8_install)
+         add_dependencies(g_generals dxvk_d3d8_install)
 diff --git a/Core/Libraries/Source/Platform/MSPMacBundle.h b/Core/Libraries/Source/Platform/MSPMacBundle.h
 new file mode 100644
 index 000000000..0a4fdb45e
@@ -264,18 +264,18 @@ index 000000000..0a4fdb45e
 +} // namespace msp
 +#endif
 diff --git a/Generals/Code/Main/SDL3Main.cpp b/Generals/Code/Main/SDL3Main.cpp
-index 5b011c95c..94b6aac3c 100644
+index a4f23de23..4862b7acb 100644
 --- a/Generals/Code/Main/SDL3Main.cpp
 +++ b/Generals/Code/Main/SDL3Main.cpp
-@@ -37,6 +37,7 @@
+@@ -35,6 +35,7 @@
+ #include <cstring>
  #include <cstdio>
  #include <unistd.h>   // _exit()
- #include <glob.h>     // glob() for Vulkan ICD discovery
 +#include "../../../Core/Libraries/Source/Platform/MSPMacBundle.h" // MacSourcePorts
  
  // USER INCLUDES (match WinMain.cpp pattern)
  #include "Lib/BaseType.h"
-@@ -240,6 +241,11 @@ int main(int argc, char* argv[])
+@@ -120,6 +121,11 @@ int main(int argc, char* argv[])
  	__argc = argc;
  	__argv = argv;
  
@@ -285,10 +285,10 @@ index 5b011c95c..94b6aac3c 100644
 +#endif
 +
  	fprintf(stderr, "=================================================\n");
- 	fprintf(stderr, " Command & Conquer Generals (Linux)\n");
- 	fprintf(stderr, " SDL3 + DXVK Build\n");
+ 	fprintf(stderr, " Command & Conquer Generals\n");
+ 	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
-index 0e01a30ec..d53fff03a 100644
+index 264c33cba..603534dfd 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
 @@ -10,7 +10,7 @@
@@ -352,18 +352,18 @@ index 0e01a30ec..d53fff03a 100644
  
  std::string UnicodeToUTF8(const UnicodeString& ustr) {
 diff --git a/GeneralsMD/Code/Main/SDL3Main.cpp b/GeneralsMD/Code/Main/SDL3Main.cpp
-index 578b70397..9e1b05908 100644
+index 978069991..eb191714f 100644
 --- a/GeneralsMD/Code/Main/SDL3Main.cpp
 +++ b/GeneralsMD/Code/Main/SDL3Main.cpp
-@@ -37,6 +37,7 @@
+@@ -35,6 +35,7 @@
+ #include <cstring>
  #include <cstdio>
  #include <unistd.h>   // _exit()
- #include <glob.h>     // glob() for Vulkan ICD discovery
 +#include "../../../Core/Libraries/Source/Platform/MSPMacBundle.h" // MacSourcePorts
  
  // USER INCLUDES (match WinMain.cpp pattern)
  #include "Lib/BaseType.h"
-@@ -240,6 +241,11 @@ int main(int argc, char* argv[])
+@@ -120,6 +121,11 @@ int main(int argc, char* argv[])
  	__argc = argc;
  	__argv = argv;
  
@@ -373,5 +373,5 @@ index 578b70397..9e1b05908 100644
 +#endif
 +
  	fprintf(stderr, "=================================================\n");
- 	fprintf(stderr, " Command & Conquer Generals: Zero Hour (Linux)\n");
- 	fprintf(stderr, " SDL3 + DXVK Build\n");
+ 	fprintf(stderr, " Command & Conquer Generals: Zero Hour\n");
+ 	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
