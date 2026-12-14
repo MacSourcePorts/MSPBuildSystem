@@ -28,16 +28,11 @@ PATCH_DIR=$PWD
 
 cd ../../${PROJECT_NAME}
 
-# macOS changes -- see the patch:
-# - CMake: macOS as a platform, sharing the Linux (POSIX) platform layer;
-#   dependencies from /usr/local; astronomy and centijson built from source
+# macOS changes -- see the patch (KeeperFX itself builds on macOS since #5659):
 # - the game folder is ~/Library/Application Support/KeeperFX: KeeperFX's own
 #   data is linked in from the app bundle and the original Dungeon Keeper
 #   files are copied in from the player's copy of the game (MacAppSupport.cpp)
-# - OpenGL renderer: no deadlock between the render thread's swap and the
-#   main thread, and the window framebuffer bound for the swap (was black)
-# - Mach-O section names for the replay rewind data, crash handler context,
-#   strnicmp and iconv
+# - CMake: libspng's pkg-config name, LuaJIT's headers ahead of Lua 5.x's
 # Skip if it's already applied.
 if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
 	git apply "${PATCH_DIR}/msp-macos.patch"
@@ -54,13 +49,16 @@ rm -rf ${BUILT_PRODUCTS_DIR}
 rm -rf build-msp
 
 # SDL3 (+ image, mixer), FFmpeg, OpenAL, LuaJIT, libspng, minizip, zlib,
-# ENet6, libcurl, miniupnpc and libnatpmp come from /usr/local (see
-# libraries/). BUILD_NUMBER is the commit count, as in KeeperFX's own builds.
+# libcurl, miniupnpc and libnatpmp come from /usr/local (see libraries/);
+# KeeperFX's CMake builds ENet6, astronomy and centijson itself on macOS.
+# KFX_BREW is preset so it doesn't look for Homebrew's (arm64-only) libraries.
+# BUILD_NUMBER is the commit count, as in KeeperFX's own builds.
 cmake -G Ninja -B build-msp \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION} \
 	-DCMAKE_PREFIX_PATH=/usr/local \
+	-DKFX_BREW=KFX_BREW-NOTFOUND \
 	-DBUILD_NUMBER=$(git rev-list --count HEAD) \
 	.
 

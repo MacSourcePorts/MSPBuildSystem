@@ -41,4 +41,9 @@ for i in `find . -name "*.dylib" -type f`; do
     lipo -create -output ../build_universal2/${LIB_PATH} ../build_arm64/${LIB_PATH} ../build_x86_64/${LIB_PATH}
 done
 cd ..
+
+# The .pc files name the build folder as the prefix, which other scripts delete
+# (and libcurl.pc pulls these in, so a dead path breaks pkg-config users)
+sed -i '' 's|^prefix=.*|prefix=/usr/local|' build_universal2/lib/pkgconfig/*.pc
+
 sudo cp -v -R build_universal2/* /usr/local/

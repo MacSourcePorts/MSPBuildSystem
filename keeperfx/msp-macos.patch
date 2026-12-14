@@ -1,22 +1,8 @@
-diff --git a/build/cmake/modules/BuildTargets.cmake b/build/cmake/modules/BuildTargets.cmake
-index 66a72d269..20a167928 100644
---- a/build/cmake/modules/BuildTargets.cmake
-+++ b/build/cmake/modules/BuildTargets.cmake
-@@ -10,7 +10,8 @@ list(FILTER KEEPERFX_SOURCES_CXX EXCLUDE REGEX "/src/ftests/")
- # Desktop platform filtering (matches the hand Makefiles).
- if(WIN32)
-     list(FILTER KEEPERFX_SOURCES_CXX EXCLUDE REGEX "/PlatformLinux\\.cpp$")
--elseif(UNIX AND NOT APPLE)
-+elseif(UNIX)
-+    # macOS shares the Linux (POSIX) platform layer
-     list(FILTER KEEPERFX_SOURCES_CXX EXCLUDE REGEX "/PlatformWindows\\.cpp$")
-     list(FILTER KEEPERFX_SOURCES_CXX EXCLUDE REGEX "/WindowCompositorWin\\.cpp$")
- endif()
 diff --git a/build/cmake/modules/Dependencies.cmake b/build/cmake/modules/Dependencies.cmake
-index 1e58846f8..8fa6ce582 100644
+index bb6361a22..f11365343 100644
 --- a/build/cmake/modules/Dependencies.cmake
 +++ b/build/cmake/modules/Dependencies.cmake
-@@ -196,10 +196,52 @@ else()
+@@ -201,7 +201,11 @@ else()
      pkg_check_modules(FFMPEG     REQUIRED IMPORTED_TARGET libavformat libavcodec libswresample libavutil)
      pkg_check_modules(OPENAL     REQUIRED IMPORTED_TARGET openal)
      pkg_check_modules(LUAJIT     REQUIRED IMPORTED_TARGET luajit)
@@ -29,147 +15,18 @@ index 1e58846f8..8fa6ce582 100644
      pkg_check_modules(MINIZIP    REQUIRED IMPORTED_TARGET minizip)
      pkg_check_modules(ZLIB       REQUIRED IMPORTED_TARGET zlib)
  
-+  if(APPLE)
-+    # macOS: ENet6, libcurl, miniupnpc and libnatpmp come from the system
-+    # prefix (/usr/local) like the rest; the tiny astronomy and centijson
-+    # libraries are compiled from source here (the kfx-deps prebuilts are
-+    # Linux/Windows only).
-+    pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
-+    find_library(KFX_ENET6_LIB enet6 REQUIRED)
-+    find_path(KFX_ENET6_INC enet6/enet.h REQUIRED)
-+    find_library(KFX_MINIUPNPC_LIB miniupnpc REQUIRED)
-+    find_library(KFX_NATPMP_LIB natpmp REQUIRED)
-+    find_path(KFX_NATPMP_INC natpmp.h REQUIRED)
-+
-+    add_library(enet6_static INTERFACE)
-+    target_link_libraries(enet6_static INTERFACE "${KFX_ENET6_LIB}")
-+    target_include_directories(enet6_static INTERFACE "${KFX_ENET6_INC}")
-+    add_library(curl_static INTERFACE)
-+    target_link_libraries(curl_static INTERFACE PkgConfig::CURL)
-+    add_library(miniupnpc INTERFACE)
-+    target_link_libraries(miniupnpc INTERFACE "${KFX_MINIUPNPC_LIB}")
-+    add_library(natpmp INTERFACE)
-+    target_link_libraries(natpmp INTERFACE "${KFX_NATPMP_LIB}")
-+    target_include_directories(natpmp INTERFACE "${KFX_NATPMP_INC}")
-+
-+    include(FetchContent)
-+    FetchContent_Declare(kfx_astronomy
-+        URL "https://github.com/cosinekitty/astronomy/archive/refs/tags/v2.1.19.tar.gz"
-+        SOURCE_SUBDIR no-cmake-build)
-+    FetchContent_Declare(kfx_centijson
-+        URL "https://github.com/mity/centijson/archive/refs/tags/v0.0.1.tar.gz"
-+        SOURCE_SUBDIR no-cmake-build)
-+    # (SOURCE_SUBDIR has no CMakeLists.txt: download only, built below)
-+    FetchContent_MakeAvailable(kfx_astronomy kfx_centijson)
-+    add_library(astronomy_static STATIC "${kfx_astronomy_SOURCE_DIR}/source/c/astronomy.c")
-+    target_include_directories(astronomy_static PUBLIC "${kfx_astronomy_SOURCE_DIR}/source/c")
-+    file(GLOB _kfx_centijson_src "${kfx_centijson_SOURCE_DIR}/src/*.c")
-+    add_library(centijson_static STATIC ${_kfx_centijson_src})
-+    target_include_directories(centijson_static PUBLIC "${kfx_centijson_SOURCE_DIR}/src")
-+  else()
-     # Not reliably packaged; use the prebuilt lin64 static libs (as linux.mk does).
-     kfx_fetch(astronomy "${KFX_DEPS_BASE}/20250418/astronomy-lin64.tar.gz")
-     kfx_fetch(centijson "${KFX_DEPS_BASE}/20250418/centijson-lin64.tar.gz")
-@@ -211,6 +253,7 @@ else()
-     kfx_imported(enet6_static     "${D}/enet6/libenet6.a"         "${D}/enet6/include")
-     kfx_imported(curl_static      "${D}/libcurl/lib/libcurl.a"    "${D}/libcurl/include")
-     target_link_libraries(curl_static INTERFACE ssl crypto zstd)
-+  endif()
- 
-     add_library(centitoml OBJECT "${KFX_CENTITOML_SRC}/toml_api.c")
-     target_link_libraries(centitoml PUBLIC centijson_static)
-@@ -265,6 +308,13 @@ function(kfx_link_dependencies TARGET)
-             astronomy_static centijson_static enet6_static curl_static
+@@ -354,6 +358,11 @@ function(kfx_link_dependencies TARGET)
+             astronomy_static centijson_static enet6_static ${KFX_CURL_LIB}
              centitoml
-             miniupnpc natpmp dl)
+             ${KFX_PORTFORWARD_LIBS} ${KFX_SYSTEM_LIBS} dl)
 +        if(APPLE)
-+            # iconv is part of glibc on Linux
-+            target_link_libraries(${TARGET} PRIVATE iconv "-framework CoreFoundation")
-+            # /usr/local/include also has Lua 5.x's lua.h, so make sure
++            # /usr/local/include may also hold Lua 5.x's lua.h, so make sure
 +            # LuaJIT's headers are found ahead of it
 +            target_include_directories(${TARGET} BEFORE PRIVATE ${LUAJIT_INCLUDE_DIRS})
 +        endif()
      endif()
      target_link_libraries(${TARGET} PRIVATE OpenGL::GL glad)
  endfunction()
-diff --git a/build/cmake/modules/Helpers.cmake b/build/cmake/modules/Helpers.cmake
-index 3084bab06..2722b0fa7 100644
---- a/build/cmake/modules/Helpers.cmake
-+++ b/build/cmake/modules/Helpers.cmake
-@@ -41,6 +41,13 @@ function(apply_keeperfx_warnings TARGET)
-             -Werror -Wno-format-truncation
-             -march=x86-64 -fno-omit-frame-pointer -fmessage-length=0 -O3
-             $<$<COMPILE_LANGUAGE:C>:-Wimplicit>)
-+    elseif(APPLE)
-+        # no -march (universal arm64/x86_64 build) and no -Werror (Apple clang
-+        # warns about things GCC doesn't)
-+        target_compile_options(${TARGET} PRIVATE
-+            -Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas
-+            -Wno-sign-compare -g -O3
-+            $<$<COMPILE_LANGUAGE:C>:-Wno-absolute-value>)
-     else()
-         target_compile_options(${TARGET} PRIVATE
-             -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unknown-pragmas
-diff --git a/build/cmake/modules/Platforms.cmake b/build/cmake/modules/Platforms.cmake
-index f1edef0aa..f0a826def 100644
---- a/build/cmake/modules/Platforms.cmake
-+++ b/build/cmake/modules/Platforms.cmake
-@@ -4,6 +4,8 @@ if(WIN32)
-     kfx_status("PLATFORM" "Windows / MinGW-w64 (i686)")
- elseif(UNIX AND NOT APPLE)
-     kfx_status("PLATFORM" "Linux (x86_64)")
-+elseif(APPLE)
-+    kfx_status("PLATFORM" "macOS (${CMAKE_OSX_ARCHITECTURES})")
- else()
-     message(FATAL_ERROR "Unsupported platform (only Windows/MinGW and Linux are supported)")
- endif()
-diff --git a/src/bflib_crash.c b/src/bflib_crash.c
-index b8a06fd63..2473102e8 100644
---- a/src/bflib_crash.c
-+++ b/src/bflib_crash.c
-@@ -20,6 +20,12 @@
- #if !defined(_GNU_SOURCE)
- #define _GNU_SOURCE
- #endif
-+#if defined(__APPLE__)
-+// macOS only declares the ucontext routines with _XOPEN_SOURCE, and
-+// _DARWIN_C_SOURCE keeps everything else (dladdr etc.) visible
-+#define _XOPEN_SOURCE 700
-+#define _DARWIN_C_SOURCE
-+#endif
- 
- #include "pre_inc.h"
- #include "kfx/renderer/RendererManager.h"
-@@ -483,6 +489,16 @@ static void log_posix_context(void *context)
-     LbErrorLog("Context PC=%p SP=%p.\n",
-         (void *)uctx->uc_mcontext.pc,
-         (void *)uctx->uc_mcontext.sp);
-+#elif defined(__APPLE__) && defined(__aarch64__)
-+    ucontext_t *uctx = (ucontext_t *)context;
-+    LbErrorLog("Context PC=%p SP=%p.\n",
-+        (void *)uctx->uc_mcontext->__ss.__pc,
-+        (void *)uctx->uc_mcontext->__ss.__sp);
-+#elif defined(__APPLE__) && defined(__x86_64__)
-+    ucontext_t *uctx = (ucontext_t *)context;
-+    LbErrorLog("Context RIP=%p RSP=%p.\n",
-+        (void *)uctx->uc_mcontext->__ss.__rip,
-+        (void *)uctx->uc_mcontext->__ss.__rsp);
- #else
-     (void)context;
- #endif
-diff --git a/src/globals.h b/src/globals.h
-index 19bf2ccdb..6a91ac8cd 100644
---- a/src/globals.h
-+++ b/src/globals.h
-@@ -31,7 +31,7 @@
- #include <time.h>
- #include <assert.h>
- 
--#if defined(unix) && !defined(GO32)
-+#if (defined(unix) || defined(__APPLE__)) && !defined(GO32)
- #include <unistd.h>
- #include <signal.h>
- #include <sys/ioctl.h>
 diff --git a/src/kfx/platform/MacAppSupport.cpp b/src/kfx/platform/MacAppSupport.cpp
 new file mode 100644
 index 000000000..9c8c7c4b0
@@ -445,205 +302,25 @@ index 000000000..0b906620f
 +#ifdef __cplusplus
 +}
 +#endif
-diff --git a/src/kfx/platform/PlatformLinux.cpp b/src/kfx/platform/PlatformLinux.cpp
-index 19edf03b9..31a3d314e 100644
---- a/src/kfx/platform/PlatformLinux.cpp
-+++ b/src/kfx/platform/PlatformLinux.cpp
-@@ -4,6 +4,9 @@
+diff --git a/src/kfx/platform/PlatformMacOS.cpp b/src/kfx/platform/PlatformMacOS.cpp
+index dedfdec90..1efdd0c48 100644
+--- a/src/kfx/platform/PlatformMacOS.cpp
++++ b/src/kfx/platform/PlatformMacOS.cpp
+@@ -1,5 +1,6 @@
+ #include "pre_inc.h"
+ #include "kfx/platform/PlatformMacOS.h"
++#include "kfx/platform/MacAppSupport.h"
+ #include "kfx/platform/FileFind.h"
  #include "platform.h" // kfxmain
  #include "bflib_fileio.h"
- #include "config.h" // keeper_runtime_directory (GetUserPrefDir() SDL-less fallback)
-+#if defined(__APPLE__)
-+#include "kfx/platform/MacAppSupport.h"
-+#endif
- #include <SDL3/SDL.h>
- #include <cstdlib>
- #include <cctype>
-@@ -30,7 +33,11 @@ static std::string directory_from_filespec(const char* filespec)
-     return ".";
- }
+@@ -149,6 +150,10 @@ static bool has_config_option(int argc, char *argv[])
  
-+#if defined(__APPLE__)
-+const char* PlatformLinux::GetOSVersion() const { return "macOS"; }
-+#else
- const char* PlatformLinux::GetOSVersion() const { return "Linux"; }
-+#endif
- const void* PlatformLinux::GetImageBase() const { return nullptr; }
- const char* PlatformLinux::GetWineVersion() const { return nullptr; } // running native
- const char* PlatformLinux::GetWineHost() const { return nullptr; }    // running native
-@@ -40,6 +47,11 @@ const char* PlatformLinux::GetUserPrefDir()
-     static char pref_path[512] = {};
-     if (pref_path[0] != '\0')
-         return pref_path;
-+#if defined(__APPLE__)
-+    // the game folder is already in ~/Library/Application Support
-+    snprintf(pref_path, sizeof(pref_path), "%s", keeper_runtime_directory);
-+    return pref_path;
-+#endif
-     char* sdl_path = SDL_GetPrefPath("keeperfx", "keeperfx");
-     if (sdl_path)
-     {
-@@ -118,5 +130,9 @@ void PlatformLinux::ShutdownSteam() {}
- 
- extern "C" int main(int argc, char *argv[])
+ int main(int argc, char *argv[])
  {
-+#if defined(__APPLE__)
++    // Mac Source Ports app bundle: run from ~/Library/Application Support/KeeperFX
++    // (does nothing when the executable isn't in a bundle with the game data)
 +    if (kfx_macos_prepare(&argc, &argv) != 0)
 +        return 1;
-+#endif
-     return kfxmain(argc, argv);
- }
-diff --git a/src/kfx/renderer/RenderThreadManager.cpp b/src/kfx/renderer/RenderThreadManager.cpp
-index 3445859b6..9032882f8 100644
---- a/src/kfx/renderer/RenderThreadManager.cpp
-+++ b/src/kfx/renderer/RenderThreadManager.cpp
-@@ -2,10 +2,37 @@
- #include "kfx/renderer/RenderThreadManager.h"
- #include "kfx/renderer/RendererThread.h"
- #include "kfx/profiling/KfxProfiling.h"
-+#if defined(__APPLE__)
-+#include <CoreFoundation/CoreFoundation.h>
-+#include <pthread.h>
-+#include <chrono>
-+#endif
- #include "post_inc.h"
- 
- thread_local bool g_on_render_thread = false;
- 
-+// Wait on the condition variable. On macOS, SDL's GL swap on the render
-+// thread sometimes has the main thread do part of the work (dispatch_sync to
-+// the main queue, e.g. after the window changed), so the main thread has to
-+// keep its run loop going while it waits, or both wait for each other forever.
-+template <typename Pred>
-+static void wait_for_render_thread(std::unique_lock<std::mutex> &lock, std::condition_variable &cv, Pred pred)
-+{
-+#if defined(__APPLE__)
-+    if (pthread_main_np())
-+    {
-+        while (!cv.wait_for(lock, std::chrono::milliseconds(1), pred))
-+        {
-+            lock.unlock();
-+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true);
-+            lock.lock();
-+        }
-+        return;
-+    }
-+#endif
-+    cv.wait(lock, pred);
-+}
-+
- RenderThreadManager::~RenderThreadManager()
- {
-     if (m_active)
-@@ -22,20 +49,21 @@ void RenderThreadManager::Start(Fn init_fn, Fn work_fn, Fn present_fn, Fn cleanu
-     m_quit        = false;
-     m_work_ready  = false;
-     m_work_done   = true;
-+    m_finished    = false;
- 
-     m_thread = std::thread(
-         &RenderThreadManager::ThreadProc, this,
-         std::move(init_fn), std::move(work_fn), std::move(present_fn), std::move(cleanup_fn));
- 
-     std::unique_lock<std::mutex> lock(m_mutex);
--    m_cv.wait(lock, [this]{ return m_initialized; });
-+    wait_for_render_thread(lock, m_cv, [this]{ return m_initialized; });
- }
- 
- void RenderThreadManager::WaitForCompletion()
- {
-     KFX_ZONE_COLOR("RenderThreadManager::WaitForCompletion", KFX_COLOR_SIMULATION);
-     std::unique_lock<std::mutex> lock(m_mutex);
--    m_cv.wait(lock, [this]{ return m_work_done; });
-+    wait_for_render_thread(lock, m_cv, [this]{ return m_work_done; });
- }
- 
- bool RenderThreadManager::IsWorkDone() const
-@@ -61,6 +89,13 @@ void RenderThreadManager::Stop()
-         m_quit = true;
-     }
-     m_cv.notify_one();
-+#if defined(__APPLE__)
-+    {
-+        // the render thread may still need the main thread to finish a swap
-+        std::unique_lock<std::mutex> lock(m_mutex);
-+        wait_for_render_thread(lock, m_cv, [this]{ return m_finished; });
-+    }
-+#endif
-     m_thread.join();
-     m_active = false;
- }
-@@ -100,4 +135,10 @@ void RenderThreadManager::ThreadProc(Fn init_fn, Fn work_fn, Fn present_fn, Fn c
-     }
- 
-     cleanup_fn();
-+
-+    {
-+        std::lock_guard<std::mutex> lk(m_mutex);
-+        m_finished = true;
-+    }
-+    m_cv.notify_one();
- }
-diff --git a/src/kfx/renderer/RenderThreadManager.h b/src/kfx/renderer/RenderThreadManager.h
-index bc6d19371..0e18170a2 100644
---- a/src/kfx/renderer/RenderThreadManager.h
-+++ b/src/kfx/renderer/RenderThreadManager.h
-@@ -45,6 +45,7 @@ private:
-     bool m_quit        = false;
-     bool m_initialized = false;
-     bool m_active      = false;
-+    bool m_finished    = false; // ThreadProc has returned (macOS: Stop() waits for it)
- };
- 
- #endif // RENDERER_RENDERTHREADMANAGER_H
-diff --git a/src/kfx/renderer/RendererOpenGL.cpp b/src/kfx/renderer/RendererOpenGL.cpp
-index d2405c8ef..76b26e2ca 100644
---- a/src/kfx/renderer/RendererOpenGL.cpp
-+++ b/src/kfx/renderer/RendererOpenGL.cpp
-@@ -518,7 +518,17 @@ void RendererOpenGL::render_thread_present()
-     {
-         // blocks on vsync
-         KFX_ZONE_COLOR("RendererOpenGL::SwapBuffers", KFX_COLOR_RENDER_GPU);
-+#if defined(__APPLE__)
-+        // Cocoa's swap shows whatever framebuffer is bound, so swapping with
-+        // the offscreen screen target still bound leaves the window black
-+        GLint bound_fbo = 0;
-+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound_fbo);
-+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-         m_gl_context->SwapBuffers();
-+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)bound_fbo);
-+#else
-+        m_gl_context->SwapBuffers();
-+#endif
-     }
-     KFX_GPU_COLLECT();
-     KFX_FRAMEMARK();
-diff --git a/src/replay_rewind.c b/src/replay_rewind.c
-index 0e9cf90c5..04cb81682 100644
---- a/src/replay_rewind.c
-+++ b/src/replay_rewind.c
-@@ -134,6 +134,10 @@ static size_t stage_cap;
- #if defined(_WIN32)
- REWIND_SECTION(".rwd$a") static char rwd_start[1];
- REWIND_SECTION(".rwd$z") static char rwd_end[1];
-+#elif defined(__APPLE__)
-+// the Mach-O linker's equivalent of GNU ld's __start_/__stop_ symbols
-+extern char rwd_start[] __asm("section$start$__DATA$kfx_rwd");
-+extern char rwd_end[] __asm("section$end$__DATA$kfx_rwd");
- #else
- extern char __start_kfx_rwd[];
- extern char __stop_kfx_rwd[];
-diff --git a/src/replay_rewind.h b/src/replay_rewind.h
-index 50b7f0d79..c20fdeaa3 100644
---- a/src/replay_rewind.h
-+++ b/src/replay_rewind.h
-@@ -37,6 +37,9 @@ extern "C" {
- #elif defined(_WIN32)
- #define REWIND_SECTION(name) __attribute__((section(name)))
- #define kfx_rewindable REWIND_SECTION(".rwd$u")
-+#elif defined(__APPLE__)
-+// Mach-O section names need a segment
-+#define kfx_rewindable __attribute__((section("__DATA,kfx_rwd")))
- #else
- #define kfx_rewindable __attribute__((section("kfx_rwd")))
- #endif
+     // Started from Finder (or an .app bundle) the working directory is "/".
+     // The game expects to run from its data folder, so if keeperfx.cfg is not
+     // in the current directory, switch to the directory of the executable.

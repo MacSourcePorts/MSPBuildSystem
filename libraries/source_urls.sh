@@ -27,7 +27,6 @@ export DE265_URL="https://github.com/strukturag/libde265/releases/download/v1.0.
 export DEFLATE_URL="https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.25.tar.gz"
 export DEVIL_URL="https://downloads.sourceforge.net/project/openil/DevIL/1.8.0/DevIL-1.8.0.tar.gz"
 export DWARF_URL="https://github.com/elboza/dwarf-ng/archive/refs/tags/dwarf-0.4.0.tar.gz"
-export ENET6_URL="https://github.com/SirLynix/enet6/archive/refs/tags/v6.1.4.tar.gz"
 export ENET_URL="https://github.com/lsalzman/enet/archive/refs/tags/v1.3.18.tar.gz"
 export EPOXY_URL="https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz"
 export EVENT_URL="https://github.com/libevent/libevent/archive/refs/tags/release-2.1.12-stable.tar.gz"

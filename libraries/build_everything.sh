@@ -15,7 +15,6 @@
 ./cjson.sh
 ./uthash.sh
 ./cpp-httplib.sh
-./enet6.sh
 ./enet.sh
 ./cppunit.sh
 ./nasm.sh
