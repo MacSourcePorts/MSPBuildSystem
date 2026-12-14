@@ -70,6 +70,7 @@
 ./sdl3.sh
 ./sdl3_image.sh
 ./sdl3_mixer.sh
+./sdl3_net.sh
 ./sdl3_ttf.sh
 ./allegro5.sh
 ./snappy.sh
