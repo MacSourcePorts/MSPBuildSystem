@@ -30,7 +30,7 @@ pfe_guard = VersionGuard(
     tag_filter=lambda tag: bool(_pfe_release_re.match(tag)),
     force_scheduler_names={"pinball-fantasies-encore-force"},
     meta_url="https://www.macsourceports.com/meta.json",
-    meta_stub="pinball-fantasies-encore",
+    meta_stub="pfencore",
 )
 
 pfe_publish_schedulers = {"pinball-fantasies-encore-changes", "pinball-fantasies-encore-publish"}
