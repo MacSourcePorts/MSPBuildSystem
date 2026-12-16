@@ -92,7 +92,7 @@ gsed -i "s|org.zdoom.UZDoom|com.macsourceports.UZDoom|" "${BUILT_PRODUCTS_DIR}/$
 gsed -i "s|Development Version|${APP_VERSION}|" "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 gsed -i "s|zdoom.icns|UZDoom.icns|" "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 
-rm "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/zdoom.icns";
+# rm "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/zdoom.icns";
 cp "${ICONSDIR}/${ICONS}" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${ICONS}" || exit 1;
 
 # sign and notarize
