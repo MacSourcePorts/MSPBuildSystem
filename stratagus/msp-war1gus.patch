@@ -1,0 +1,19 @@
+diff --git a/war1gus.cpp b/war1gus.cpp
+index 27ae3e4..8f0615e 100644
+--- a/war1gus.cpp
++++ b/war1gus.cpp
+@@ -52,6 +52,14 @@
+ #define CONTRIB_DIRECTORIES { __war1gus_contrib__, "/usr/share/sounds/sf2/TimGM6mb.sf2", "music/TimGM6mb.sf2", NULL }
+ #endif
+ 
++// MSP: on macOS the launcher finds the game files in
++// ~/Library/Application Support/Warcraft, by any of these (the DOS game, as
++// sold by GOG)
++#define MSP_SOURCE_DIR "Warcraft"
++#define MSP_GAME_TITLE "Warcraft: Orcs and Humans"
++#define MSP_SOURCE_MARKERS "DATA/DATA.WAR", "data/data.war", "DATA.WAR", "data.war", \
++                           "FDATA/DATA.WAR", "fdata/data.war"
++
+ const char* SRC_PATH() { return __FILE__; }
+ 
+ #ifdef WIN32

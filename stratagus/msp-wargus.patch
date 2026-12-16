@@ -1,0 +1,19 @@
+diff --git a/wargus.cpp b/wargus.cpp
+index 61f51b6e..f3f91100 100644
+--- a/wargus.cpp
++++ b/wargus.cpp
+@@ -54,6 +54,14 @@
+                                                      "question",        \
+                                                      1))
+ 
++// MSP: on macOS the launcher finds the game files in
++// ~/Library/Application Support/Warcraft2, by any of these (the Battle.net
++// Edition, as sold by GOG, or the DOS CD)
++#define MSP_SOURCE_DIR "Warcraft2"
++#define MSP_GAME_TITLE "Warcraft II"
++#define MSP_SOURCE_MARKERS "Install.mpq", "INSTALL.MPQ", "install.mpq", "INSTALL.EXE", "Install.exe", \
++                           "DATA/REZDAT.WAR", "data/rezdat.war", "REZDAT.WAR", "rezdat.war"
++
+ const char* SRC_PATH() { return __FILE__; }
+ 
+ #ifdef WIN32

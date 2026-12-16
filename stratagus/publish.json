@@ -1,0 +1,12 @@
+[
+    {
+        "filenameGlob": "Wargus-*.dmg",
+        "sourcePortStub": "wargus",
+        "buildType": 1
+    },
+    {
+        "filenameGlob": "War1gus-*.dmg",
+        "sourcePortStub": "war1gus",
+        "buildType": 1
+    }
+]
