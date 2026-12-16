@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "MechCommander2-*.dmg",
+        "sourcePortStub": "mc2",
+        "buildType": 1
+    }
+]

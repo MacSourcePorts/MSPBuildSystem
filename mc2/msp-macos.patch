@@ -1,0 +1,1521 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bb772c4..ee23f2b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -52,6 +52,12 @@ endif()
+ add_definitions(-DUSE_ASSEMBLER_CODE=0)
+ add_definitions(-DLINUX_BUILD)
+ 
++if(APPLE)
++	# malloc.h and GL/gl.h shims
++	include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/macos/include")
++	add_definitions(-DGL_SILENCE_DEPRECATION)
++endif()
++
+ find_package(SDL2 REQUIRED CONFIG REQUIRED COMPONENTS SDL2)
+ find_package(SDL2 REQUIRED CONFIG REQUIRED COMPONENTS SDL2main)
+ find_package(SDL2_mixer REQUIRED)
+@@ -196,6 +202,14 @@ endif()
+ add_executable(mc2 ${SOURCES} ${MAIN_SRC})
+ target_link_libraries(mc2 mclib gosfx mlr stuff gui gameos gameos_main windows ZLIB::ZLIB ${SDL2_LIBRARIES} GLEW::GLEW SDL2_mixer::SDL2_mixer ${ADDITIONAL_LIBS} OpenGL::GL)
+ 
++if(APPLE AND MSP_FFMPEG_DIR)
++	# the retail game's Bink movies, through a minimal static ffmpeg
++	target_sources(mc2 PRIVATE macos/bink_movie.cpp)
++	target_include_directories(mc2 BEFORE PRIVATE "${MSP_FFMPEG_DIR}/include")
++	target_compile_definitions(mc2 PRIVATE MSP_BINK)
++	target_link_libraries(mc2 "${MSP_FFMPEG_DIR}/lib/libavformat.a" "${MSP_FFMPEG_DIR}/lib/libavcodec.a" "${MSP_FFMPEG_DIR}/lib/libavutil.a")
++endif()
++
+ add_subdirectory("./res" "./out/res")
+ add_subdirectory("./data_tools" "./out/data_tools")
+ add_subdirectory("./text_tool" "./out/text_tool")
+diff --git a/GameOS/gameos/CMakeLists.txt b/GameOS/gameos/CMakeLists.txt
+index ef2563a..8c3c079 100644
+--- a/GameOS/gameos/CMakeLists.txt
++++ b/GameOS/gameos/CMakeLists.txt
+@@ -36,5 +36,10 @@ include_directories("../include"  ".")
+ include_directories(${THIRDPARTY_INCLUDE_DIRS})
+ 
+ add_library(gameos ${SOURCES})
++if(APPLE)
++	# JPEG terrain colour maps of the retail game, decoded with ImageIO
++	target_sources(gameos PRIVATE "${CMAKE_SOURCE_DIR}/macos/jpeg_decode.cpp")
++	target_link_libraries(gameos PUBLIC "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
++endif()
+ add_library(gameos_main ${MAIN_SRC})
+ 
+diff --git a/GameOS/gameos/gameos.cpp b/GameOS/gameos/gameos.cpp
+index 3271543..557d523 100644
+--- a/GameOS/gameos/gameos.cpp
++++ b/GameOS/gameos/gameos.cpp
+@@ -44,10 +44,30 @@ void __stdcall StatisticFormat(char const* s)
+ }
+ ////////////////////////////////////////////////////////////////////////////////
+ 
++#ifdef __APPLE__
++void* msp_decode_jpeg(const unsigned char* data, size_t size, unsigned* width, unsigned* height);
++
++// only used for terrain colour maps (TextureLoad false): returns a gos_Malloc'ed
++// top-down 32-bit BGRA image
++void* DecodeJPG( const char* FileName, BYTE* Data, DWORD DataSize, DWORD* TextureWidth, DWORD* TextureHeight, bool TextureLoad, void *pDestSurf )
++{
++    unsigned w = 0, h = 0;
++    void* pixels = msp_decode_jpeg(Data, DataSize, &w, &h);
++    if (!pixels)
++        return NULL;
++    void* result = gos_Malloc(w * h * 4);
++    memcpy(result, pixels, w * h * 4);
++    free(pixels);
++    *TextureWidth = w;
++    *TextureHeight = h;
++    return result;
++}
++#else
+ void* DecodeJPG( const char* FileName, BYTE* Data, DWORD DataSize, DWORD* TextureWidth, DWORD* TextureHeight, bool TextureLoad, void *pDestSurf )
+ {
+     return NULL;
+ }
++#endif
+ 
+ gosEnvironment Environment;
+ 
+@@ -75,6 +95,16 @@ bool gosExitGameOS() {
+ 
+ float frameRate = 30.0f; // apparently tiny geometry needs this
+ 
++#ifdef __APPLE__
++// set by main() to the app's Resources folder
++char g_msp_bundle_dir[1024] = "./";
++
++void msp_bundle_path(char* out, size_t size, const char* relative)
++{
++    snprintf(out, size, "%s%s", g_msp_bundle_dir, relative);
++}
++#endif
++
+ __int64 __stdcall GetCycles()
+ {
+ #ifdef PLATFORM_WINDOWS
+diff --git a/GameOS/gameos/gameos_graphics.cpp b/GameOS/gameos/gameos_graphics.cpp
+index bb2fc00..704f422 100644
+--- a/GameOS/gameos/gameos_graphics.cpp
++++ b/GameOS/gameos/gameos_graphics.cpp
+@@ -223,8 +223,16 @@ class gosRenderMaterial {
+             gosRenderMaterial* pmat = new gosRenderMaterial();
+             char vs[256];
+             char ps[256];
++#ifdef __APPLE__
++            char rel[256];
++            StringFormat(rel, 255, "shaders/%s.vert", shader);
++            msp_bundle_path(vs, sizeof(vs), rel);
++            StringFormat(rel, 255, "shaders/%s.frag", shader);
++            msp_bundle_path(ps, sizeof(ps), rel);
++#else
+             StringFormat(vs, 255, "shaders/%s.vert", shader);
+             StringFormat(ps, 255, "shaders/%s.frag", shader);
++#endif
+ 
+             std::string sh_name = shader;
+             sh_name.append(mvar.getUniqueSuffix());
+@@ -2252,18 +2260,31 @@ bool gos_CreateRenderer(HGOSWINDOW win, int w, int h) {
+ 
+     graphics::make_current_context(ctx);
+ 
++#ifdef __APPLE__
++    // core profile: GLEW needs this to load anything
++    glewExperimental = GL_TRUE;
++#endif
+     GLenum err = glewInit();
+     if (GLEW_OK != err)
+     {
+         SPEW(("GLEW", "Error: %s\n", glewGetErrorString(err)));
+         return false;
+     }
+-
++#ifdef __APPLE__
++    // glewInit leaves a GL_INVALID_ENUM behind in a core profile
++    glGetError();
++    // macOS OpenGL has no debug output extension
++    if (glDebugMessageControlARB && glDebugMessageCallbackARB)
++    {
++#endif
+ 	glEnable(GL_DEBUG_OUTPUT);
+ 	glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+ 	//glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 76, 1, "My debug group");
+ 	glDebugMessageControlARB(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+ 	glDebugMessageCallbackARB((GLDEBUGPROC)&OpenGLDebugLog, NULL);
++#ifdef __APPLE__
++    }
++#endif
+ 
+     SPEW(("GRAPHICS", "Status: Using GLEW %s\n", glewGetString(GLEW_VERSION)));
+     //if ((!GLEW_ARB_vertex_program || !GLEW_ARB_fragment_program))
+@@ -2472,6 +2493,12 @@ void __stdcall gos_GetViewport( float* pViewportMulX, float* pViewportMulY, floa
+ 
+ HGOSFONT3D __stdcall gos_LoadFont( const char* FontFile, DWORD StartLine/* = 0*/, int CharCount/* = 256*/, DWORD TextureHandle/*=0*/)
+ {
++#ifdef __APPLE__
++    // the fonts are generated at build time and ship in the app bundle
++    char bundle_font[1024];
++    msp_bundle_path(bundle_font, sizeof(bundle_font), FontFile);
++    FontFile = bundle_font;
++#endif
+ 
+     gosFont* font = gos_GetRenderer()->findFont(FontFile);
+     if(!font) {
+diff --git a/GameOS/gameos/gameos_input.cpp b/GameOS/gameos/gameos_input.cpp
+index 986012e..b004953 100644
+--- a/GameOS/gameos/gameos_input.cpp
++++ b/GameOS/gameos/gameos_input.cpp
+@@ -32,8 +32,19 @@ void __stdcall gos_GetMouseInfo( float* pXPosition, float* pYPosition, int* pXDe
+     //const float w = (float)Environment.screenWidth;
+     //const float h = (float)Environment.screenHeight;
+ 
++#if defined(__APPLE__)
++    // SDL's mouse positions are in window points, which on a Retina display
++    // are half the drawable's pixels
++    int win_w = Environment.drawableWidth, win_h = Environment.drawableHeight;
++    extern SDL_Window* g_sdl_window;
++    if(g_sdl_window)
++        SDL_GetWindowSize(g_sdl_window, &win_w, &win_h);
++    const float w = (float)(win_w > 0 ? win_w : 1);
++    const float h = (float)(win_h > 0 ? win_h : 1);
++#else
+     const float w = (float)Environment.drawableWidth;
+     const float h = (float)Environment.drawableHeight;
++#endif
+ 
+     const input::MouseInfo* mi = input::getMouseInfo();
+ 
+@@ -78,6 +89,13 @@ extern SDL_Window* g_sdl_window;
+ void __stdcall gos_SetMousePosition( float XPosition, float YPosition )
+ {
+     if(g_sdl_window) {
++#if defined(__APPLE__)
++        // the game passes 0..1 fractions of the screen; SDL wants window points
++        int win_w = 0, win_h = 0;
++        SDL_GetWindowSize(g_sdl_window, &win_w, &win_h);
++        XPosition *= (float)win_w;
++        YPosition *= (float)win_h;
++#endif
+         SDL_WarpMouseInWindow(g_sdl_window, (int)XPosition, (int)YPosition);
+     }
+ }
+diff --git a/GameOS/gameos/gameosmain.cpp b/GameOS/gameos/gameosmain.cpp
+index b0ef581..b00445f 100644
+--- a/GameOS/gameos/gameosmain.cpp
++++ b/GameOS/gameos/gameosmain.cpp
+@@ -149,11 +149,58 @@ static void draw_screen( void )
+ 
+ extern float frameRate;
+ 
++#ifdef __APPLE__
++#include <sys/stat.h>
++#include <unistd.h>
++
++extern char g_msp_bundle_dir[1024];
++
++// The game reads and writes everything relative to the working directory, so
++// it runs in ~/Library/Application Support/MechCommander2, where the player
++// copies the game's files. -datapath still points the game elsewhere.
++static bool msp_setup_paths()
++{
++    char* base = SDL_GetBasePath();
++    if (base) {
++        snprintf(g_msp_bundle_dir, sizeof(g_msp_bundle_dir), "%s", base);
++        SDL_free(base);
++    }
++
++    char* pref = SDL_GetPrefPath(NULL, "MechCommander2");
++    if (!pref)
++        return true;
++    std::string data_dir = pref;
++    SDL_free(pref);
++
++    if (chdir(data_dir.c_str()) != 0)
++        return true;
++
++    struct stat st;
++    if (stat("art.fst", &st) != 0 || stat("mission.fst", &st) != 0 ||
++        stat("data", &st) != 0) {
++        std::string msg =
++            "MechCommander 2's game files weren't found.\n\n"
++            "Copy everything from your MechCommander 2 installation folder "
++            "(the folder with art.fst, mission.fst, tgl.fst and the data folder) "
++            "into this folder:\n\n" + data_dir;
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MechCommander 2", msg.c_str(), NULL);
++        std::string open_cmd = "open \"" + data_dir + "\"";
++        system(open_cmd.c_str());
++        return false;
++    }
++    return true;
++}
++#endif
++
+ 
+ #ifndef DISABLE_GAMEOS_MAIN
+ int main(int argc, char** argv)
+ {
+     //signal(SIGTRAP, SIG_IGN);
++#ifdef __APPLE__
++    if (!msp_setup_paths())
++        return 1;
++#endif
+ 
+     // gather command line
+ 	size_t cmdline_len = 0;
+diff --git a/GameOS/gameos/gos_render.cpp b/GameOS/gameos/gos_render.cpp
+index 85b22f2..0d1218b 100644
+--- a/GameOS/gameos/gos_render.cpp
++++ b/GameOS/gameos/gos_render.cpp
+@@ -98,7 +98,11 @@ RenderWindow* create_window(
+     SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 16 );
+     SDL_GL_SetAttribute( SDL_GL_DOUBLEBUFFER, 1 );
+ 
++#ifndef __APPLE__
++    // macOS picks the accelerated renderer by default; forcing it rules out
++    // the software renderer (VMs)
+     SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
++#endif
+ 
+     // 4x multisampling :P
+     // disable, and add as setting later.
+@@ -111,7 +115,11 @@ RenderWindow* create_window(
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+     //SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
++#ifdef __APPLE__
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
++#else
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
++#endif
+ 
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+ 	//SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, GL_CONTEXT_FLAG_DEBUG_BIT);
+diff --git a/GameOS/gameos/utils/file_utils.cpp b/GameOS/gameos/utils/file_utils.cpp
+index 5d2875b..deb18be 100644
+--- a/GameOS/gameos/utils/file_utils.cpp
++++ b/GameOS/gameos/utils/file_utils.cpp
+@@ -5,6 +5,12 @@
+ #include <sys/stat.h>
+ #include <string.h>
+ 
++#ifdef __APPLE__
++#define st_atim st_atimespec
++#define st_mtim st_mtimespec
++#define st_ctim st_ctimespec
++#endif
++
+ namespace filesystem {
+ 
+ #ifdef LINUX_BUILD
+diff --git a/GameOS/gameos/utils/shader_builder.cpp b/GameOS/gameos/utils/shader_builder.cpp
+index ce19f8c..4db4bd5 100644
+--- a/GameOS/gameos/utils/shader_builder.cpp
++++ b/GameOS/gameos/utils/shader_builder.cpp
+@@ -258,6 +258,54 @@ bool parse_includes(const char* fname, const char* psource, std::vector<std::str
+     return true;
+ }
+ 
++#ifdef __APPLE__
++// macOS OpenGL stops at 4.1 (GLSL 4.10): the "#version 420" prefix is lowered
++// to 410, and the GLSL 4.20 "binding =" qualifier on uniform blocks is
++// stripped from the source and applied with glUniformBlockBinding after link.
++#include <regex>
++#include <cstdlib>
++static std::map<std::string, std::vector<std::pair<std::string, int>>> s_apple_block_bindings;
++
++static void apple_strip_block_bindings(const char* fname, std::string& src)
++{
++    std::vector<std::pair<std::string, int>> bindings;
++    std::map<std::string, std::string> defines;
++    std::regex define_re("#define[ \\t]+(\\w+)[ \\t]+(\\w+)");
++    for(std::sregex_iterator it(src.begin(), src.end(), define_re), end; it!=end; ++it)
++        defines[(*it)[1].str()] = (*it)[2].str();
++
++    std::regex block_re("layout\\s*\\(\\s*binding\\s*=\\s*(\\w+)\\s*,\\s*std140\\s*\\)\\s*uniform\\s+(\\w+)");
++    std::string out;
++    std::string::const_iterator last = src.begin();
++    for(std::sregex_iterator it(src.begin(), src.end(), block_re), end; it!=end; ++it)
++    {
++        std::string value = (*it)[1].str();
++        if(defines.count(value))
++            value = defines[value];
++        bindings.push_back(std::make_pair((*it)[2].str(), atoi(value.c_str())));
++        out.append(last, (*it)[0].first);
++        out.append("layout (std140) uniform ");
++        out.append((*it)[2].str());
++        last = (*it)[0].second;
++    }
++    out.append(last, src.cend());
++    src = out;
++    s_apple_block_bindings[fname] = bindings;
++}
++
++static void apple_apply_block_bindings(GLuint program, const std::string& fname)
++{
++    if(!s_apple_block_bindings.count(fname))
++        return;
++    for(const auto& b: s_apple_block_bindings[fname])
++    {
++        GLuint index = glGetUniformBlockIndex(program, b.first.c_str());
++        if(index != GL_INVALID_INDEX)
++            glUniformBlockBinding(program, index, b.second);
++    }
++}
++#endif
++
+ bool load_shader(const char* fname, std::string& shader_source, std::vector<std::string>& includes)
+ {
+     const char* psource = glsl_load(fname);
+@@ -273,11 +321,24 @@ bool load_shader(const char* fname, std::string& shader_source, std::vector<std:
+ 
+     delete[] psource;
+ 
++#ifdef __APPLE__
++    apple_strip_block_bindings(fname, shader_source);
++#endif
++
+     return true;
+ }
+ 
+ bool compile_shader(GLenum shader, const char** strings, size_t count)
+ {
++#ifdef __APPLE__
++    std::string apple_prefix = strings[0];
++    size_t ver = apple_prefix.find("#version 420");
++    if(ver != std::string::npos)
++        apple_prefix.replace(ver, 12, "#version 410");
++    const char* apple_strings[2] = { apple_prefix.c_str(), count > 1 ? strings[1] : "" };
++    if(count == 2)
++        strings = apple_strings;
++#endif
+     glShaderSource(shader, count, strings, 0);
+     glCompileShader(shader);
+ 
+@@ -626,6 +687,11 @@ glsl_program* glsl_program::makeProgram2(const char* name, const char* vp, const
+         return 0;
+     }
+ 
++#ifdef __APPLE__
++	for(size_t i=0; i< sizeof(pipeline)/sizeof(pipeline[0]); ++i)
++		if(pipeline[i]) apple_apply_block_bindings(shp, pipeline[i]->fname_);
++#endif
++
+     glsl_program* pprogram = new glsl_program();
+     pprogram->shp_ = shp;
+     pprogram->vsh_ = vsh;
+@@ -740,6 +806,11 @@ bool glsl_program::reload()
+         return false;
+     }
+ 
++#ifdef __APPLE__
++	for(size_t i=0; i< sizeof(pipeline)/sizeof(pipeline[0]); ++i)
++		if(pipeline[i]) apple_apply_block_bindings(shp_, pipeline[i]->fname_);
++#endif
++
+ 	for(size_t i=0; i< sizeof(pipeline)/sizeof(pipeline[0]); ++i)
+ 	{
+ 		if(!pipeline[i]) continue;
+diff --git a/GameOS/include/gameos.hpp b/GameOS/include/gameos.hpp
+index 4d6f561..91f228e 100644
+--- a/GameOS/include/gameos.hpp
++++ b/GameOS/include/gameos.hpp
+@@ -40,12 +40,24 @@
+ #include<string.h> // memcmp
+ #include "platform_windows.h"
+ 
++#if defined(__APPLE__)
++#include <time.h>
++static __inline__ unsigned long long rdtsc(void)
++{
++    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++}
++// MSP: what ships with the app (shaders, fonts, the string library) is read
++// from its Resources folder; the game's own files are in the working
++// directory, ~/Library/Application Support/MechCommander2
++void msp_bundle_path(char* out, size_t size, const char* relative);
++#else
+ static __inline__ unsigned long long rdtsc(void)
+ {
+     unsigned long x;
+     __asm__ volatile (".byte 0x0f, 0x31" : "=A" (x));
+     return x;
+ }
++#endif
+ // or just use clock_gettime(CLOCK_MONOTONIC_RAW);
+ // or 
+ //clock_gettime(CLOCK_PROCESS_CPUTIME_ID)
+diff --git a/GameOS/src/platform_winbase.cpp b/GameOS/src/platform_winbase.cpp
+index 99731ac..775e45a 100644
+--- a/GameOS/src/platform_winbase.cpp
++++ b/GameOS/src/platform_winbase.cpp
+@@ -21,6 +21,12 @@
+ #include"platform_windows.h"
+ #include"platform_str.h"
+ 
++#ifdef __APPLE__
++#define st_atim st_atimespec
++#define st_mtim st_mtimespec
++#define st_ctim st_ctimespec
++#endif
++
+ static int gGetLastError = 0;
+ 
+ DWORD GetTimeZoneInformation(LPTIME_ZONE_INFORMATION tzi)
+diff --git a/code/mc2movie.cpp b/code/mc2movie.cpp
+index c880d6f..4bbceaf 100644
+--- a/code/mc2movie.cpp
++++ b/code/mc2movie.cpp
+@@ -28,12 +28,28 @@
+ #define PL_MPEG_IMPLEMENTATION
+ #include "pl_mpeg/pl_mpeg.h"
+ 
++#if defined(MSP_BINK)
++#include "../macos/bink_movie.h"
++#endif
++
+ #include <SDL2/SDL.h>
+ 
+ struct MoviePlayerImpl {
+ 	plm_t *plm;
++#if defined(MSP_BINK)
++	msp_bink *bink; // the retail game's .bik movies, when there's no .mpg
++#endif
+ };
+ 
++static void msp_movie_set_audio_enabled(MoviePlayerImpl* pimpl, bool enabled) {
++    if (pimpl->plm)
++        plm_set_audio_enabled(pimpl->plm, enabled);
++#if defined(MSP_BINK)
++    if (pimpl->bink)
++        msp_bink_set_audio_enabled(pimpl->bink, enabled);
++#endif
++}
++
+ //-----------------------------------------------------------------------
+ const DWORD MAX_TEXTURE_WIDTH 	= 256;
+ const DWORD MAX_TEXTURE_HEIGHT 	= 256;
+@@ -110,6 +126,26 @@ void app_on_audio(plm_t *mpeg, plm_samples_t *samples, void *user) {
+ 	//SDL_QueueAudio(3, samples->interleaved, size);
+ }
+ 
++#if defined(MSP_BINK)
++// hand Bink frames to the same YCbCr upload as pl_mpeg's
++static void msp_on_bink_video(const msp_bink_frame* bf, void* user) {
++    plm_frame_t frame;
++    memset(&frame, 0, sizeof(frame));
++    frame.width = bf->width;
++    frame.height = bf->height;
++    frame.y.width = bf->y.width; frame.y.height = bf->y.height; frame.y.data = bf->y.data;
++    frame.cb.width = bf->cb.width; frame.cb.height = bf->cb.height; frame.cb.data = bf->cb.data;
++    frame.cr.width = bf->cr.width; frame.cr.height = bf->cr.height; frame.cr.data = bf->cr.data;
++    app_on_video(NULL, &frame, user);
++}
++
++static void msp_on_bink_audio(const float* interleaved, int count, void* user) {
++    MC2Movie *self = (MC2Movie*)user;
++    if (self->audio_res_)
++        gosAudio_EnqueueSamples(self->audio_res_, (void*)interleaved, sizeof(float) * count * 2);
++}
++#endif
++
+ // Class MC2Movie
+ void MC2Movie::init (const char *MC2Name, RECT mRect, bool useWaveFile)
+ {
+@@ -159,15 +195,35 @@ void MC2Movie::init (const char *MC2Name, RECT mRect, bool useWaveFile)
+ 
+ 
+     pimpl = (MoviePlayerImpl*)gos_Malloc(sizeof(MoviePlayerImpl));
++    memset(pimpl, 0, sizeof(MoviePlayerImpl));
+     char buf[1024];
+     sprintf(buf, "./data/movies/%s.mpg", MOVIEName);
+     plm_t* plm = plm_create_with_filename(buf);
++    pimpl->plm = plm; // NULL if missing (e.g. the retail game's .bik movies)
+ 
++#if defined(MSP_BINK)
++    if(!plm) {
++        sprintf(buf, "./data/movies/%s.bik", MOVIEName);
++        pimpl->bink = msp_bink_open(buf);
++    }
++    if(pimpl->bink) {
++        msp_bink_set_callbacks(pimpl->bink, msp_on_bink_video, msp_on_bink_audio, this);
++        if (msp_bink_has_audio(pimpl->bink)) {
++            gosAudio_Format fmt;
++            fmt.nSamplesPerSec = msp_bink_samplerate(pimpl->bink);
++            fmt.nChannels = 2;
++            fmt.wBitsPerSample = 32;
++            audio_res_ = gosAudio_CreateStreamedResource(&fmt);
++        }
++    } else
++#endif
+     if(!plm) {
+         SPEW(("[MOVIE]", "Could not create movie: %s\n", buf));
+         return;
+     }
+ 
++    if(plm) {
++
+     pimpl->plm = plm;
+ 
+     if (!plm_probe(pimpl->plm, 5000 * 1024)) {
+@@ -204,12 +260,13 @@ void MC2Movie::init (const char *MC2Name, RECT mRect, bool useWaveFile)
+ 		plm_set_audio_lead_time(pimpl->plm, 
+             (double)audio_dev_sample_frame_buffer_size/ (double)fmt.nSamplesPerSec);
+     }
++    }
+ 
+     stillPlaying = true;
+     cur_movie_time_ = 0;
+     bPaused = false;
+     b_decode_audio_from_movie_ = !useWaveFile;
+-    plm_set_audio_enabled(pimpl->plm, b_decode_audio_from_movie_);
++    msp_movie_set_audio_enabled(pimpl, b_decode_audio_from_movie_);
+                         //
+ 	quad_ib_ = gos_CreateBuffer(
+             gosBUFFER_TYPE::INDEX, gosBUFFER_USAGE::STATIC_DRAW, sizeof(uint16_t), 6, ib);
+@@ -224,17 +281,29 @@ void MC2Movie::init (const char *MC2Name, RECT mRect, bool useWaveFile)
+ }
+ 
+ void MC2Movie::destroy_stuff(struct MoviePlayerImpl* pimpl) {
+-	plm_destroy(pimpl->plm);
++	if (pimpl->plm)
++		plm_destroy(pimpl->plm);
++#if defined(MSP_BINK)
++	if (pimpl->bink)
++		msp_bink_close(pimpl->bink);
++#endif
+     gos_Free(pimpl);
+     pimpl = 0;
+ 
+-    gos_DestroyVertexDeclaration(vdecl_);
+-    gos_DestroyBuffer(quad_vb_);
+-    gos_DestroyBuffer(quad_ib_);
+-
+-    gos_DestroyTexture(texY);
+-    gos_DestroyTexture(texCB);
+-    gos_DestroyTexture(texCR);
++    // none of these exist if the movie file couldn't be opened
++    if (vdecl_)
++        gos_DestroyVertexDeclaration(vdecl_);
++    if (quad_vb_)
++        gos_DestroyBuffer(quad_vb_);
++    if (quad_ib_)
++        gos_DestroyBuffer(quad_ib_);
++
++    if (texY)
++        gos_DestroyTexture(texY);
++    if (texCB)
++        gos_DestroyTexture(texCB);
++    if (texCR)
++        gos_DestroyTexture(texCR);
+ 
+     if(audio_res_) {
+         gosAudio_DestroyStreamedResource(&audio_res_);
+@@ -288,7 +357,7 @@ bool MC2Movie::update (void)
+             // if we go to options screen and will be stayed in sync with audio.
+             if(audio_res_) { 
+                 b_decode_audio_from_movie_ = true;
+-                plm_set_audio_enabled(pimpl->plm, b_decode_audio_from_movie_);
++                msp_movie_set_audio_enabled(pimpl, b_decode_audio_from_movie_);
+             }
+         }
+ 	}
+@@ -310,9 +379,18 @@ bool MC2Movie::update (void)
+ 		}
+ 
+         if(!bPaused) {
++#if defined(MSP_BINK)
++            if (pimpl->bink) {
++                msp_bink_decode(pimpl->bink, frameLength);
++                cur_movie_time_ += frameLength;
++                stillPlaying = !msp_bink_has_ended(pimpl->bink);
++            } else
++#endif
++            {
+             plm_decode(pimpl->plm, frameLength);
+             cur_movie_time_ += frameLength;
+             stillPlaying = !plm_has_ended(pimpl->plm);
++            }
+             SPEW(("[MOVIE]", "Playing movie: time: %f\n", (float)cur_movie_time_));
+         }
+ 	
+@@ -344,6 +422,11 @@ void MC2Movie::restart (void)
+     if(pimpl->plm) {
+         plm_rewind(pimpl->plm);
+     }
++#if defined(MSP_BINK)
++    if(pimpl->bink) {
++        msp_bink_rewind(pimpl->bink);
++    }
++#endif
+ 
+     //TODO: sebi: What if sound sample is separate? stop / start DigitalSample?
+     // have not seen such movies yet
+diff --git a/code/mechcmd2.cpp b/code/mechcmd2.cpp
+index 8b6b0e2..435ed62 100644
+--- a/code/mechcmd2.cpp
++++ b/code/mechcmd2.cpp
+@@ -835,6 +835,15 @@ void __stdcall InitializeGameEngine()
+ 	#else
+ 		gosResourceHandle = gos_OpenResourceDLL("mc2res_32.dll", NULL, 0);
+ 	#endif
++#elif defined(__APPLE__)
++	struct stat resStat;
++	// in the app bundle it's in Frameworks (so it gets signed), beside the
++	// executable otherwise
++	char resPath[1024];
++	msp_bundle_path(resPath, sizeof(resPath), "../Frameworks/libmc2res_64.dylib");
++	if (stat(resPath, &resStat) != 0)
++		msp_bundle_path(resPath, sizeof(resPath), "libmc2res_64.dylib");
++	gosResourceHandle = gos_OpenResourceDLL(resPath, NULL, 0);
+ #else
+ 	gosResourceHandle = gos_OpenResourceDLL(sizeof(void*)==8 ? "./libmc2res_64.so" : "./libmc2res_32.so", NULL, 0);
+ #endif
+diff --git a/macos/bink_movie.cpp b/macos/bink_movie.cpp
+new file mode 100644
+index 0000000..ba39caf
+--- /dev/null
++++ b/macos/bink_movie.cpp
+@@ -0,0 +1,261 @@
++// Plays the retail game's Bink (.bik) movies with a minimal ffmpeg build
++// (only the Bink demuxer and decoders are compiled in).
++#include "bink_movie.h"
++
++#include <string>
++#include <vector>
++
++extern "C" {
++#include <libavformat/avformat.h>
++#include <libavcodec/avcodec.h>
++#include <libavutil/channel_layout.h>
++}
++
++struct msp_bink {
++	std::string path;
++	AVFormatContext* fmt = nullptr;
++	AVCodecContext* vdec = nullptr;
++	AVCodecContext* adec = nullptr;
++	int vstream = -1;
++	int astream = -1;
++	AVPacket* pkt = nullptr;
++	AVFrame* frame = nullptr;
++
++	double fps = 15.0;
++	double clock = 0.0;       // movie time played so far
++	double next_frame = 0.0;  // when the next video frame is due
++	long frames_shown = 0;
++	bool ended = false;
++	bool audio_enabled = true;
++
++	msp_bink_video_cb video_cb = nullptr;
++	msp_bink_audio_cb audio_cb = nullptr;
++	void* user = nullptr;
++
++	std::vector<uint8_t> y, cb, cr;
++	std::vector<float> samples;
++};
++
++static AVCodecContext* open_decoder(AVStream* st)
++{
++	const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
++	if (!codec)
++		return nullptr;
++	AVCodecContext* ctx = avcodec_alloc_context3(codec);
++	if (!ctx)
++		return nullptr;
++	if (avcodec_parameters_to_context(ctx, st->codecpar) < 0 || avcodec_open2(ctx, codec, nullptr) < 0) {
++		avcodec_free_context(&ctx);
++		return nullptr;
++	}
++	return ctx;
++}
++
++static void close_streams(msp_bink* b)
++{
++	avcodec_free_context(&b->vdec);
++	avcodec_free_context(&b->adec);
++	avformat_close_input(&b->fmt);
++	b->vstream = b->astream = -1;
++}
++
++static bool open_streams(msp_bink* b)
++{
++	if (avformat_open_input(&b->fmt, b->path.c_str(), nullptr, nullptr) < 0)
++		return false;
++	if (avformat_find_stream_info(b->fmt, nullptr) < 0) {
++		close_streams(b);
++		return false;
++	}
++
++	b->vstream = av_find_best_stream(b->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
++	if (b->vstream < 0 || !(b->vdec = open_decoder(b->fmt->streams[b->vstream]))) {
++		close_streams(b);
++		return false;
++	}
++
++	AVRational rate = b->fmt->streams[b->vstream]->avg_frame_rate;
++	if (rate.num <= 0 || rate.den <= 0)
++		rate = b->fmt->streams[b->vstream]->r_frame_rate;
++	if (rate.num > 0 && rate.den > 0)
++		b->fps = av_q2d(rate);
++
++	// the first audio track; a movie without one (the pilot portraits) has
++	// its sound in a separate .wav
++	b->astream = av_find_best_stream(b->fmt, AVMEDIA_TYPE_AUDIO, -1, b->vstream, nullptr, 0);
++	if (b->astream >= 0 && !(b->adec = open_decoder(b->fmt->streams[b->astream])))
++		b->astream = -1;
++
++	b->clock = 0.0;
++	b->next_frame = 0.0;
++	b->frames_shown = 0;
++	b->ended = false;
++	return true;
++}
++
++// copy a plane into a tight buffer padded to padded_w x padded_h, repeating
++// the edge pixels so the texture filter doesn't pull in garbage
++static void copy_plane(std::vector<uint8_t>& dst, const uint8_t* src, int linesize,
++	int w, int h, int padded_w, int padded_h)
++{
++	dst.resize((size_t)padded_w * padded_h);
++	for (int row = 0; row < padded_h; row++) {
++		const uint8_t* s = src + (size_t)linesize * (row < h ? row : h - 1);
++		uint8_t* d = dst.data() + (size_t)padded_w * row;
++		memcpy(d, s, w);
++		if (padded_w > w)
++			memset(d + w, s[w - 1], padded_w - w);
++	}
++}
++
++static void send_video(msp_bink* b, const AVFrame* f)
++{
++	if (!b->video_cb || f->width <= 0 || f->height <= 0)
++		return;
++
++	const int w = f->width, h = f->height;
++	const int padded_w = (w + 15) & ~15;
++	const int padded_h = (h + 15) & ~15;
++	const int cw = (w + 1) / 2, ch = (h + 1) / 2;
++
++	// Bink is 4:2:0 (YUV420P, or YUVA420P with an alpha plane we don't use)
++	copy_plane(b->y, f->data[0], f->linesize[0], w, h, padded_w, padded_h);
++	copy_plane(b->cb, f->data[1], f->linesize[1], cw, ch, padded_w / 2, padded_h / 2);
++	copy_plane(b->cr, f->data[2], f->linesize[2], cw, ch, padded_w / 2, padded_h / 2);
++
++	msp_bink_frame out;
++	out.width = w;
++	out.height = h;
++	out.y = { (unsigned)padded_w, (unsigned)padded_h, b->y.data() };
++	out.cb = { (unsigned)padded_w / 2, (unsigned)padded_h / 2, b->cb.data() };
++	out.cr = { (unsigned)padded_w / 2, (unsigned)padded_h / 2, b->cr.data() };
++	b->video_cb(&out, b->user);
++}
++
++static float sample_at(const AVFrame* f, int ch, int i)
++{
++	switch (f->format) {
++	case AV_SAMPLE_FMT_FLTP: return ((const float*)f->extended_data[ch])[i];
++	case AV_SAMPLE_FMT_FLT: return ((const float*)f->extended_data[0])[i * f->ch_layout.nb_channels + ch];
++	case AV_SAMPLE_FMT_S16P: return ((const int16_t*)f->extended_data[ch])[i] / 32768.0f;
++	case AV_SAMPLE_FMT_S16: return ((const int16_t*)f->extended_data[0])[i * f->ch_layout.nb_channels + ch] / 32768.0f;
++	default: return 0.0f;
++	}
++}
++
++static void send_audio(msp_bink* b, const AVFrame* f)
++{
++	if (!b->audio_cb || f->nb_samples <= 0)
++		return;
++	const int channels = f->ch_layout.nb_channels;
++	if (channels <= 0)
++		return;
++
++	// the engine's movie audio stream is interleaved float stereo
++	b->samples.resize((size_t)f->nb_samples * 2);
++	for (int i = 0; i < f->nb_samples; i++) {
++		float l = sample_at(f, 0, i);
++		float r = channels > 1 ? sample_at(f, 1, i) : l;
++		b->samples[i * 2] = l;
++		b->samples[i * 2 + 1] = r;
++	}
++	b->audio_cb(b->samples.data(), f->nb_samples, b->user);
++}
++
++// read packets until one video frame has been shown; false at the end
++static bool decode_next_video_frame(msp_bink* b)
++{
++	for (;;) {
++		int rv = av_read_frame(b->fmt, b->pkt);
++		if (rv < 0)
++			return false;
++
++		if (b->pkt->stream_index == b->vstream) {
++			bool shown = false;
++			if (avcodec_send_packet(b->vdec, b->pkt) >= 0) {
++				while (avcodec_receive_frame(b->vdec, b->frame) >= 0) {
++					send_video(b, b->frame);
++					shown = true;
++				}
++			}
++			av_packet_unref(b->pkt);
++			if (shown)
++				return true;
++		} else if (b->pkt->stream_index == b->astream && b->audio_enabled) {
++			if (avcodec_send_packet(b->adec, b->pkt) >= 0) {
++				while (avcodec_receive_frame(b->adec, b->frame) >= 0)
++					send_audio(b, b->frame);
++			}
++			av_packet_unref(b->pkt);
++		} else {
++			av_packet_unref(b->pkt);
++		}
++	}
++}
++
++msp_bink* msp_bink_open(const char* path)
++{
++	av_log_set_level(AV_LOG_ERROR);
++
++	msp_bink* b = new msp_bink;
++	b->path = path;
++	b->pkt = av_packet_alloc();
++	b->frame = av_frame_alloc();
++	if (!b->pkt || !b->frame || !open_streams(b)) {
++		msp_bink_close(b);
++		return nullptr;
++	}
++	return b;
++}
++
++void msp_bink_close(msp_bink* b)
++{
++	if (!b)
++		return;
++	close_streams(b);
++	av_packet_free(&b->pkt);
++	av_frame_free(&b->frame);
++	delete b;
++}
++
++bool msp_bink_has_audio(const msp_bink* b) { return b->astream >= 0; }
++int msp_bink_samplerate(const msp_bink* b) { return b->adec ? b->adec->sample_rate : 0; }
++double msp_bink_framerate(const msp_bink* b) { return b->fps; }
++
++void msp_bink_set_callbacks(msp_bink* b, msp_bink_video_cb video, msp_bink_audio_cb audio, void* user)
++{
++	b->video_cb = video;
++	b->audio_cb = audio;
++	b->user = user;
++}
++
++void msp_bink_set_audio_enabled(msp_bink* b, bool enabled)
++{
++	b->audio_enabled = enabled;
++}
++
++void msp_bink_decode(msp_bink* b, double seconds)
++{
++	if (b->ended)
++		return;
++	b->clock += seconds;
++	// show every frame that's due (Bink frames depend on the previous one,
++	// so none can be skipped)
++	while (b->next_frame <= b->clock) {
++		if (!decode_next_video_frame(b)) {
++			b->ended = true;
++			return;
++		}
++		b->frames_shown++;
++		b->next_frame = b->frames_shown / b->fps;
++	}
++}
++
++bool msp_bink_has_ended(const msp_bink* b) { return b->ended; }
++
++void msp_bink_rewind(msp_bink* b)
++{
++	close_streams(b);
++	if (!open_streams(b))
++		b->ended = true;
++}
+diff --git a/macos/bink_movie.h b/macos/bink_movie.h
+new file mode 100644
+index 0000000..8c28b7e
+--- /dev/null
++++ b/macos/bink_movie.h
+@@ -0,0 +1,39 @@
++// Plays the retail game's Bink (.bik) movies with a minimal ffmpeg build
++// (the engine's own player only reads MPEG-1 .mpg files).
++#pragma once
++
++#include <stdint.h>
++
++struct msp_bink;
++
++// planes are padded to a multiple of 16 luma pixels, like pl_mpeg's
++struct msp_bink_plane {
++	unsigned int width;
++	unsigned int height;
++	uint8_t* data;
++};
++
++struct msp_bink_frame {
++	unsigned int width; // displayed size
++	unsigned int height;
++	msp_bink_plane y, cb, cr;
++};
++
++typedef void (*msp_bink_video_cb)(const msp_bink_frame* frame, void* user);
++// count stereo frames of interleaved 32-bit float samples
++typedef void (*msp_bink_audio_cb)(const float* interleaved, int count, void* user);
++
++msp_bink* msp_bink_open(const char* path);
++void msp_bink_close(msp_bink* b);
++
++bool msp_bink_has_audio(const msp_bink* b);
++int msp_bink_samplerate(const msp_bink* b);
++double msp_bink_framerate(const msp_bink* b);
++
++void msp_bink_set_callbacks(msp_bink* b, msp_bink_video_cb video, msp_bink_audio_cb audio, void* user);
++void msp_bink_set_audio_enabled(msp_bink* b, bool enabled);
++
++// advance the movie clock by seconds, decoding every frame that's due
++void msp_bink_decode(msp_bink* b, double seconds);
++bool msp_bink_has_ended(const msp_bink* b);
++void msp_bink_rewind(msp_bink* b);
+diff --git a/macos/include/GL/gl.h b/macos/include/GL/gl.h
+new file mode 100644
+index 0000000..48a38f8
+--- /dev/null
++++ b/macos/include/GL/gl.h
+@@ -0,0 +1,3 @@
++#pragma once
++// macOS: everything comes from GLEW (included first), not <OpenGL/gl.h>
++#include <GL/glew.h>
+diff --git a/macos/include/malloc.h b/macos/include/malloc.h
+new file mode 100644
+index 0000000..c0030c0
+--- /dev/null
++++ b/macos/include/malloc.h
+@@ -0,0 +1,4 @@
++#pragma once
++// macOS has no malloc.h
++#include <stdlib.h>
++#include <malloc/malloc.h>
+diff --git a/macos/jpeg_decode.cpp b/macos/jpeg_decode.cpp
+new file mode 100644
+index 0000000..0b93c98
+--- /dev/null
++++ b/macos/jpeg_decode.cpp
+@@ -0,0 +1,47 @@
++// MSP: JPEG decoding for the retail game's terrain colour maps
++// (data/textures/*.burnin.jpg), with macOS's ImageIO. GameOS's DecodeJPG was
++// a stub; mc2srcdata ships .tga colour maps instead.
++#include <ImageIO/ImageIO.h>
++#include <CoreGraphics/CoreGraphics.h>
++#include <stdlib.h>
++
++// Returns a malloc'ed, top-down buffer of 32-bit pixels laid out like the
++// game's TGA colour maps (bytes B, G, R, A), or NULL.
++void* msp_decode_jpeg(const unsigned char* data, size_t size, unsigned* width, unsigned* height)
++{
++    void* pixels = NULL;
++    CFDataRef cfdata = CFDataCreate(NULL, data, (CFIndex)size);
++    if (!cfdata)
++        return NULL;
++    CGImageSourceRef source = CGImageSourceCreateWithData(cfdata, NULL);
++    CFRelease(cfdata);
++    if (!source)
++        return NULL;
++    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
++    CFRelease(source);
++    if (!image)
++        return NULL;
++
++    size_t w = CGImageGetWidth(image);
++    size_t h = CGImageGetHeight(image);
++    pixels = calloc(w * h, 4);
++    if (pixels) {
++        CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
++        // little-endian ARGB words = B, G, R, A in memory
++        CGContextRef ctx = CGBitmapContextCreate(pixels, w, h, 8, w * 4, rgb,
++            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++        CGColorSpaceRelease(rgb);
++        if (ctx) {
++            CGContextSetBlendMode(ctx, kCGBlendModeCopy);
++            CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
++            CGContextRelease(ctx);
++            *width = (unsigned)w;
++            *height = (unsigned)h;
++        } else {
++            free(pixels);
++            pixels = NULL;
++        }
++    }
++    CGImageRelease(image);
++    return pixels;
++}
+diff --git a/mclib/ablscan.cpp b/mclib/ablscan.cpp
+index 7c8b323..20f36d1 100644
+--- a/mclib/ablscan.cpp
++++ b/mclib/ablscan.cpp
+@@ -681,8 +681,15 @@ void languageDirective (void) {
+ #else
+             const char path_separator = '\\';
+ #endif
++#ifdef __APPLE__
++			// the retail game's data names scripts with Windows paths
++			// (data\missions\orders.abx), so take either separator
++			while ((curChar > -1) && (SourceFiles[0][curChar] != path_separator) && (SourceFiles[0][curChar] != '\\'))
++				curChar--;
++#else
+ 			while ((curChar > -1) && (SourceFiles[0][curChar] != path_separator))
+ 				curChar--;
++#endif
+ 			if (curChar == -1)
+ 				strcpy(fullPath, fileName);
+ 			else {
+diff --git a/mclib/cident.cpp b/mclib/cident.cpp
+index 105310d..b6e6c1d 100644
+--- a/mclib/cident.cpp
++++ b/mclib/cident.cpp
+@@ -73,6 +73,13 @@ void FullPathFileName::init (const char * dir_path, const char * name, const cha
+ 
+     if(!do_not_make_lower)
+ 	    CharLower(fullName);
++
++#if defined(__APPLE__)
++	// retail system.cfg paths use Windows separators (data\sound\)
++	for (char* p = fullName; *p; p++)
++		if (*p == '\\')
++			*p = '/';
++#endif
+ }
+ 
+ void FullPathFileName::changeExt (const char *from, const char *to)
+diff --git a/mclib/ffile.cpp b/mclib/ffile.cpp
+index c442753..1176a63 100644
+--- a/mclib/ffile.cpp
++++ b/mclib/ffile.cpp
+@@ -237,6 +237,16 @@ long FastFile::open (const char* fName)
+ 		unsigned long result = 0;
+ 		result = fread(files[i].pfe,1,sizeof(FILEENTRY),handle);
+ 
++		// The retail game's .fst files store Windows paths (data\\art\\...);
++		// lookups use forward slashes, so convert them and redo the hash.
++		if (strchr(files[i].pfe->name, '\\'))
++		{
++			for (char* c = files[i].pfe->name; *c; ++c)
++				if (*c == '\\')
++					*c = '/';
++			files[i].pfe->hash = elfHash(files[i].pfe->name);
++		}
++
+ 		files[i].inuse = FALSE;
+ 		files[i].pos = 0;
+ 	}
+diff --git a/mclib/file.cpp b/mclib/file.cpp
+index c21ad44..1d28e5e 100644
+--- a/mclib/file.cpp
++++ b/mclib/file.cpp
+@@ -90,7 +90,18 @@ void createTrafficLog (void)
+ long fileExists (const char* fName, long destination_mask)
+ {
+ 	struct _stat st;
++#if defined(__APPLE__)
++	// retail system.cfg paths use Windows separators (data\sound\)
++	char msp_path[1024];
++	strncpy(msp_path, fName, sizeof(msp_path) - 1);
++	msp_path[sizeof(msp_path) - 1] = 0;
++	for (char* p = msp_path; *p; p++)
++		if (*p == '\\')
++			*p = '/';
++	if (_stat(msp_path,&st) != -1)
++#else
+ 	if (_stat(fName,&st) != -1)
++#endif
+ 	{
+ 		return 1 & destination_mask;
+ 	}
+@@ -258,6 +269,22 @@ long File::open (const char* fName, FileMode _mode, long numChild, bool doNotLow
+ 		//----------------------------------------------------------------
+ 		//-- First, see if file is in normal place.  Useful for patches!!
+ 		handle = _open(fileName,_O_RDONLY | _O_BINARY);
++#ifdef __APPLE__
++		// MSP: files the retail game lacks (the 1920 layouts mc2srcdata
++		// added) ship in the app's Resources
++		if (handle == INVALID_HANDLE_VALUE)
++		{
++			long ffHandle = -1;
++			if (!FastFileFind(fileName,ffHandle))
++			{
++				char bundlePath[1024];
++				msp_bundle_path(bundlePath, sizeof(bundlePath), fileName);
++				handle = _open(bundlePath,_O_RDONLY | _O_BINARY);
++				if (handle == INVALID_HANDLE_VALUE)
++					errno = ENOENT;
++			}
++		}
++#endif
+ 
+ 		//------------------------------------------
+ 		//-- Next, see if file is in fastFile.
+diff --git a/mclib/file.h b/mclib/file.h
+index 4e1f2f8..7407dba 100644
+--- a/mclib/file.h
++++ b/mclib/file.h
+@@ -17,6 +17,8 @@
+ //---------------------------------------------------------------------------
+ // Include files
+ 
++#include <time.h>
++
+ #ifndef DSTD_H
+ #include"dstd.h"
+ #endif
+diff --git a/mclib/heap.cpp b/mclib/heap.cpp
+index a323851..2eed1e4 100644
+--- a/mclib/heap.cpp
++++ b/mclib/heap.cpp
+@@ -228,6 +228,8 @@ long HeapManager::commitHeap (unsigned long commitSize)
+ #else	
+ 		return NO_ERR;
+ #endif
++#elif defined(__APPLE__)
++		currentEbp = (unsigned long)__builtin_frame_address(0);
+ #else
+ 		// only correct for 64bit?
+         // currentEbp = esp;
+diff --git a/mclib/inifile.h b/mclib/inifile.h
+index f74f498..83258c5 100644
+--- a/mclib/inifile.h
++++ b/mclib/inifile.h
+@@ -150,6 +150,16 @@ class FitIniFile : public File
+ 		long readIdULong (const char *varName, uint64_t &value);
+         // sebi
+ 		long readIdULong (const char *varName, DWORD &value);
++#ifdef __APPLE__
++		// on macOS uint64_t is unsigned long long, so unsigned long needs its own overload
++		long readIdULong (const char *varName, unsigned long &value)
++		{
++			uint64_t tmp = value;
++			long res = readIdULong(varName, tmp);
++			value = (unsigned long)tmp;
++			return res;
++		}
++#endif
+ 		
+ 		long readIdShort (const char *varName, short &value);
+ 		long readIdUShort (const char *varName, unsigned short &value);
+diff --git a/mclib/lzdecomp.cpp b/mclib/lzdecomp.cpp
+index 81988c3..4db46d3 100644
+--- a/mclib/lzdecomp.cpp
++++ b/mclib/lzdecomp.cpp
+@@ -264,11 +264,121 @@ eof:
+ 
+ #include"gameos.hpp"
+ 
++#ifdef __APPLE__
++//-------------------------------------------------------------------------------
++// MSP: the retail game's data (tgl.fst, .pak files) is compressed with the
++// original LZW scheme -- this is the x86 assembly above in C. Data built by
++// mc2srcdata's tools is zlib, so LZDecomp picks by the stream's header.
++static size_t lzw_decomp (MemoryPtr dest, MemoryPtr src, size_t srcLen)
++{
++	if (srcLen < 3)
++		return 0;
++
++	struct LZEntry { unsigned short chain; unsigned char suffix; };
++	static LZEntry table[4096];
++	unsigned char stack[4096];
++
++	const MemoryPtr srcEnd = src + srcLen - 3;	// as in the original
++	MemoryPtr in = src;
++	MemoryPtr out = dest;
++	unsigned bitPos = 0;
++	unsigned codeBits = BASE_BITS;
++	unsigned codeMask = MAX_BIT_INDEX - 1;
++	unsigned maxIndex = MAX_BIT_INDEX;
++	unsigned freeIndex = HASH_FREE;
++	unsigned oldChain = 0;
++	unsigned char oldSuffix = 0;
++
++	auto readCode = [&](unsigned& code) -> bool {
++		if (in > srcEnd)
++			return false;
++		unsigned word = 0;
++		for (int i = 0; i < 4; i++)
++			if (in + i < src + srcLen)
++				word |= (unsigned)in[i] << (8 * i);
++		code = (word >> bitPos) & codeMask;
++		bitPos += codeBits;
++		in += bitPos >> 3;
++		bitPos &= 7;
++		return true;
++	};
++
++	unsigned code;
++	while (readCode(code))
++	{
++		if (code == HASH_EOF)
++			break;
++
++		if (code == HASH_CLEAR)
++		{
++			codeBits = BASE_BITS;
++			codeMask = MAX_BIT_INDEX - 1;
++			maxIndex = MAX_BIT_INDEX;
++			freeIndex = HASH_FREE;
++			if (!readCode(code))
++				break;
++			oldChain = code;
++			oldSuffix = (unsigned char)code;
++			*out++ = (unsigned char)code;
++			continue;
++		}
++
++		unsigned sp = 0;
++		unsigned entry = code;
++		if (code >= freeIndex)
++		{
++			// code not in the table yet: previous string + its first character
++			stack[sp++] = oldSuffix;
++			table[code].suffix = oldSuffix;
++			table[code].chain = (unsigned short)oldChain;
++			entry = oldChain;
++		}
++		while (entry > 0xff && sp < sizeof(stack) - 1)
++		{
++			stack[sp++] = table[entry].suffix;
++			entry = table[entry].chain;
++		}
++		oldSuffix = (unsigned char)entry;
++		stack[sp++] = oldSuffix;
++		while (sp)
++			*out++ = stack[--sp];
++
++		if (freeIndex < 4096)
++		{
++			table[freeIndex].suffix = oldSuffix;
++			table[freeIndex].chain = (unsigned short)oldChain;
++		}
++		freeIndex++;
++		oldChain = code;
++		if (freeIndex >= maxIndex && codeBits != 12)
++		{
++			codeBits++;
++			codeMask = codeMask * 2 + 1;
++			maxIndex *= 2;
++		}
++	}
++
++	return out - dest;
++}
++
++static size_t zlib_decomp (MemoryPtr dest, MemoryPtr src, size_t srcLen);
++
++size_t LZDecomp (MemoryPtr dest, MemoryPtr src, size_t srcLen)
++{
++	// a zlib stream starts with a 0x78 0x01/0x5e/0x9c/0xda style header
++	if (srcLen >= 2 && (src[0] & 0x0f) == 8 && ((src[0] << 8) | src[1]) % 31 == 0)
++		return zlib_decomp(dest, src, srcLen);
++	return lzw_decomp(dest, src, srcLen);
++}
++
++static size_t zlib_decomp (MemoryPtr dest, MemoryPtr src, size_t srcLen)
++#else
+ //-------------------------------------------------------------------------------
+ // LZ DeCompress Routine
+ // Takes a pointer to dest buffer, a pointer to source buffer and len of source.
+ // returns length of decompressed image.
+ size_t LZDecomp (MemoryPtr dest, MemoryPtr src, size_t srcLen)
++#endif
+ {
+     const int CHUNK = 16384;
+     int ret;
+diff --git a/mclib/mlr/gosimagepool.hpp b/mclib/mlr/gosimagepool.hpp
+index 7074bf0..6152a24 100644
+--- a/mclib/mlr/gosimagepool.hpp
++++ b/mclib/mlr/gosimagepool.hpp
+@@ -21,7 +21,13 @@ namespace MidLevelRenderer {
+ 	//
+ 	public:
+ 		GOSImagePool();
++#if defined(__APPLE__)
++		// virtual: it's deleted through this abstract base class, and clang
++		// compiles an abstract class's complete destructor to a trap
++		virtual ~GOSImagePool();
++#else
+ 		~GOSImagePool();
++#endif
+ 
+ 	//~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 	// Image handling
+diff --git a/mclib/stuff/memorystream.hpp b/mclib/stuff/memorystream.hpp
+index 1f5996c..1586d78 100644
+--- a/mclib/stuff/memorystream.hpp
++++ b/mclib/stuff/memorystream.hpp
+@@ -263,6 +263,18 @@ namespace MemoryStreamIO {
+ 			Stuff::MemoryStream* stream,
+ 			const int64_t *input
+ 		);
++#ifdef __APPLE__
++	// on macOS (u)int64_t is (unsigned) long long, so (unsigned) long and
++	// size_t need their own overloads
++	inline Stuff::MemoryStream&
++		Read(Stuff::MemoryStream* stream, unsigned long *output);
++	inline Stuff::MemoryStream&
++		Read(Stuff::MemoryStream* stream, long *output);
++	inline Stuff::MemoryStream&
++		Write(Stuff::MemoryStream* stream, const unsigned long *input);
++	inline Stuff::MemoryStream&
++		Write(Stuff::MemoryStream* stream, const long *input);
++#endif
+ 	inline Stuff::MemoryStream&
+ 		Write(
+ 			Stuff::MemoryStream* stream,
+@@ -811,6 +823,20 @@ namespace MemoryStreamIO {
+ 			const int64_t* input
+ 		)
+ 			{return stream->WriteBytes(input, sizeof(*input));}
++#ifdef __APPLE__
++	inline Stuff::MemoryStream&
++		Read(Stuff::MemoryStream* stream, unsigned long *output)
++			{return stream->ReadBytes(output, sizeof(*output));}
++	inline Stuff::MemoryStream&
++		Read(Stuff::MemoryStream* stream, long *output)
++			{return stream->ReadBytes(output, sizeof(*output));}
++	inline Stuff::MemoryStream&
++		Write(Stuff::MemoryStream* stream, const unsigned long *input)
++			{return stream->WriteBytes(input, sizeof(*input));}
++	inline Stuff::MemoryStream&
++		Write(Stuff::MemoryStream* stream, const long *input)
++			{return stream->WriteBytes(input, sizeof(*input));}
++#endif
+ 
+ 	inline Stuff::MemoryStream&
+ 		Write(
+diff --git a/mclib/stuff/style.hpp b/mclib/stuff/style.hpp
+index c9ad6c1..32ef72c 100644
+--- a/mclib/stuff/style.hpp
++++ b/mclib/stuff/style.hpp
+@@ -175,4 +175,8 @@ namespace Stuff {
+ 
+ }
+ 
++#ifdef __APPLE__
++#include <new> // libc++ placement new can't be redeclared
++#else
+ void* operator new(size_t size, void* where) noexcept;
++#endif
+diff --git a/mclib/terrtxm2.cpp b/mclib/terrtxm2.cpp
+index 0b54cfa..7f2b4c9 100644
+--- a/mclib/terrtxm2.cpp
++++ b/mclib/terrtxm2.cpp
+@@ -1674,7 +1674,12 @@ long TerrainColorMap::init (char *fileName)
+ 		File colorMapFile;
+ 		long result = colorMapFile.open(burnInJpg);
+ 		// sebi :-)
++#ifdef __APPLE__
++		// the retail game's colour maps are only JPGs; DecodeJPG works on macOS
++		if (result == NO_ERR)
++#else
+ 		if (result == NO_ERR && false)
++#endif
+ 		{
+ 			long fileSize = colorMapFile.fileSize();
+ 			MemoryPtr jpgData = (MemoryPtr)malloc(fileSize);
+diff --git a/mclib/vfx_ellipse.cpp b/mclib/vfx_ellipse.cpp
+index ec00962..6f81174 100644
+--- a/mclib/vfx_ellipse.cpp
++++ b/mclib/vfx_ellipse.cpp
+@@ -622,7 +622,7 @@ void AG_ellipse_fillOr(PANE *pane, LONG xc, LONG yc, LONG width, LONG height, LO
+ 	{
+ 		xorgPane = pane;
+ 		gColor = (unsigned char)color;
+-		VFX_line_draw( pane, xc-width, yc-height, xc+width, yc+height,LD_EXECUTE, &orLineCallback);
++		VFX_line_draw( pane, xc-width, yc-height, xc+width, yc+height,LD_EXECUTE, (void*)&orLineCallback);
+ 		return;
+ 	}
+ 
+@@ -835,7 +835,7 @@ void AG_ellipse_fillXor(PANE *pane, LONG xc, LONG yc, LONG width, LONG height, L
+ 	{
+ 		xorgPane = pane;
+ 		gColor = (unsigned char)color;
+-		VFX_line_draw( pane, xc-width, yc-height, xc+width, yc+height, LD_EXECUTE, &andLineCallback);
++		VFX_line_draw( pane, xc-width, yc-height, xc+width, yc+height, LD_EXECUTE, (void*)&andLineCallback);
+ 		return;
+ 	}
+ 
+diff --git a/shaders/gos_tex_vertex_lighted.frag b/shaders/gos_tex_vertex_lighted.frag
+index 2c0b5d3..39f477a 100644
+--- a/shaders/gos_tex_vertex_lighted.frag
++++ b/shaders/gos_tex_vertex_lighted.frag
+@@ -38,7 +38,7 @@ void main(void)
+ #if ENABLE_VERTEX_LIGHTING
+ 	PREC vec3 lighting = VertexLight;
+ #else
+-    const int lights_index = int(light_offset_.x);
++    int lights_index = int(light_offset_.x);
+     PREC vec3 lighting = calc_light(lights_index, Normal, VertexLight);
+ #endif
+ 
+diff --git a/shaders/gos_tex_vertex_lighted.vert b/shaders/gos_tex_vertex_lighted.vert
+index 359b04a..7cecca9 100644
+--- a/shaders/gos_tex_vertex_lighted.vert
++++ b/shaders/gos_tex_vertex_lighted.vert
+@@ -52,6 +52,8 @@ void main(void)
+ 
+     // something is wrong with this: check later
+     //CameraPos = (inverse(view_) * vec4(0,0,0,1)).xyz;
++    // macOS won't link a fragment input the vertex shader never writes
++    CameraPos = g_scene.cameraPos.xyz;
+ 
+     vec4 p2 = projection_ * vec4(p.xyz,1);
+ 
+@@ -69,7 +71,7 @@ void main(void)
+             vec3(0.0), vec3(0.0), vec3(0.0));
+ 
+ #if ENABLE_VERTEX_LIGHTING
+-    const int lights_index = int(light_offset_.x);
++    int lights_index = int(light_offset_.x);
+     VertexLight = calc_light(lights_index, Normal, base_light);
+ #else
+     VertexLight = base_light;
+diff --git a/shaders/include/lighting.hglsl b/shaders/include/lighting.hglsl
+index caf5dba..b09cc3b 100644
+--- a/shaders/include/lighting.hglsl
++++ b/shaders/include/lighting.hglsl
+@@ -97,7 +97,7 @@ vec3 get_base_light(
+     {
+ 
+     }
+-    else if ((start_v_light & 0x00ffffff)!=0)		//Some other kind of light, just add it in.
++    else if ((start_v_light & 0x00ffffffu)!=0u)		//Some other kind of light, just add it in.
+     {
+         if (!lightsOut)
+         {
+diff --git a/shaders/include/scene.hglsl b/shaders/include/scene.hglsl
+index dc7a278..d7bcb6f 100644
+--- a/shaders/include/scene.hglsl
++++ b/shaders/include/scene.hglsl
+@@ -20,14 +20,14 @@ layout (binding = SCENE_DATA_ATTACHMENT_SLOT, std140) uniform SceneData
+ 
+ float calc_fog_factor(in vec3 wpos, in vec3 cam_pos)
+ {
+-    const float fogStart = g_scene.fogStart;
+-    const float fogFull = g_scene.fogFull;
++    float fogStart = g_scene.fogStart;
++    float fogFull = g_scene.fogFull;
+ 
+     float eyeDistance = length(wpos - cam_pos.xyz);
+     float haze_factor = 
+         clamp((eyeDistance - g_scene.minHazeDistance) * g_scene.distanceFactor, 0.0, 1.0);
+ 
+-    float distFog = 1 - haze_factor;
++    float distFog = 1.0 - haze_factor;
+ 
+     float factor = clamp((fogStart - wpos.y)/(fogStart - fogFull), 0.0, 1.0);
+     factor = 1.0 - factor * factor;
