@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "JumpnBump-*.dmg",
+        "sourcePortStub": "jumpnbump",
+        "buildType": 1
+    }
+]

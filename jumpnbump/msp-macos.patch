@@ -1,0 +1,21 @@
+diff --git a/main.c b/main.c
+index 10e0093..f29d248 100644
+--- a/main.c
++++ b/main.c
+@@ -2236,6 +2236,16 @@ int init_program(int argc, char *argv[], char *pal)
+ 	memset(&main_info, 0, sizeof(main_info));
+ 
+ 	strcpy(datfile_name, DATA_PATH);
++#ifdef __APPLE__
++	/* MSP: in the app bundle, jumpbump.dat is in Contents/Resources */
++	{
++		char *base = SDL_GetBasePath();
++		if (base) {
++			snprintf(datfile_name, sizeof(datfile_name), "%sjumpbump.dat", base);
++			SDL_free(base);
++		}
++	}
++#endif
+ 
+ 	if (argc > 1) {
+ 		for (c1 = 1; c1 < argc; c1++) {
