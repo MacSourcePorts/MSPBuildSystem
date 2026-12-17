@@ -1,0 +1,51 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ce998561..cc5458db 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -148,6 +148,9 @@ endif()
+ message("Data dir is ${CDOGS_DATA_DIR}")
+ if(WIN32)
+ 	set(CDOGS_CFG_DIR "C-Dogs SDL/")
++elseif(APPLE)
++	# MSP: config, scores and autosaves in ~/Library/Application Support
++	set(CDOGS_CFG_DIR "Library/Application Support/CDogs/")
+ else()
+ 	set(CDOGS_CFG_DIR ".config/cdogs-sdl/")
+ endif()
+diff --git a/src/cdogs/utils.c b/src/cdogs/utils.c
+index 5e31c931..65477c6e 100644
+--- a/src/cdogs/utils.c
++++ b/src/cdogs/utils.c
+@@ -57,6 +57,9 @@
+ #include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __APPLE__
++#include <SDL_filesystem.h>
++#endif
+ 
+ #define SDL_STBIMAGE_IMPLEMENTATION
+ #ifdef __GNUC__
+@@ -397,6 +400,22 @@ void GetDataFilePath(char *buf, const char *path)
+ 		return;
+ 	}
+ 	char relbuf[CDOGS_PATH_MAX];
++#ifdef __APPLE__
++	// MSP: the game data is in the app bundle's Contents/Resources
++	{
++		static char *basePath = NULL;
++		if (basePath == NULL)
++		{
++			basePath = SDL_GetBasePath();
++		}
++		if (basePath != NULL)
++		{
++			sprintf(relbuf, "%s%s", basePath, path);
++			RealPath(relbuf, buf);
++			return;
++		}
++	}
++#endif
+ 	// Don't bother prepending CWD if data dir already an absolute path
+ 	if (IsAbsolutePath(CDOGS_DATA_DIR))
+ 	{
