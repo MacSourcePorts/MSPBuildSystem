@@ -1,0 +1,94 @@
+diff --git a/engine/common/filesystem_engine.c b/engine/common/filesystem_engine.c
+index 42dfc6a4..5d6ea9d4 100644
+--- a/engine/common/filesystem_engine.c
++++ b/engine/common/filesystem_engine.c
+@@ -31,6 +31,12 @@ GNU General Public License for more details.
+ #include <direct.h>
+ #endif
+ 
++#if XASH_APPLE && !XASH_IOS
++#include <limits.h>
++#include <stdlib.h>
++#include <mach-o/dyld.h> // _NSGetExecutablePath
++#endif
++
+ static CVAR_DEFINE_AUTO( fs_mount_hd, "0", FCVAR_PRIVILEGED, "mount high definition content folder" );
+ static CVAR_DEFINE_AUTO( fs_mount_lv, "0", FCVAR_PRIVILEGED, "mount low violence models content folder" );
+ static CVAR_DEFINE_AUTO( fs_mount_addon, "0", FCVAR_PRIVILEGED, "mount addon content folder" );
+@@ -344,6 +350,30 @@ static qboolean FS_DetermineReadOnlyRootDirectory( char *out, size_t size )
+ #if XASH_IOS
+ 	Q_strncpy( out, IOS_GetExecDir(), size );
+ 	return true;
++#elif XASH_APPLE
++	// MSP: inside a macOS app bundle, use Contents/MacOS as the read-only
++	// root directory. Game libraries built for this engine are shipped there
++	// per game folder (Contents/MacOS/valve/cl_dlls, gearbox/dlls, ...), so
++	// each game finds its own client and server instead of sharing one, and
++	// the native-library check in Host_CheckGameLibraries can see them.
++	{
++		char exe[PATH_MAX], real[PATH_MAX];
++		uint32_t len = sizeof( exe );
++		char *slash;
++
++		if( _NSGetExecutablePath( exe, &len ) == 0 && realpath( exe, real ) != NULL
++			&& Q_stristr( real, ".app/Contents/MacOS/" ) != NULL
++			&& ( slash = Q_strrchr( real, '/' )) != NULL )
++		{
++			*slash = 0;
++
++			if( Q_strlen( real ) < size )
++			{
++				Q_strncpy( out, real, size );
++				return true;
++			}
++		}
++	}
+ #endif
+ 
+ 	return false;
+diff --git a/engine/platform/sdl2/sys_sdl2.c b/engine/platform/sdl2/sys_sdl2.c
+index 652e5f68..310c8fc1 100644
+--- a/engine/platform/sdl2/sys_sdl2.c
++++ b/engine/platform/sdl2/sys_sdl2.c
+@@ -97,6 +97,19 @@ void SDLash_Init( void )
+ 		Q_snprintf( buf, sizeof( buf ), "%s%s/extras.pk3", path, host.default_gamedir );
+ 		setenv( "XASH3D_EXTRAS_PAK1", buf, true );
+ 	}
++#elif XASH_APPLE
++	// MSP: in a macOS app bundle SDL_GetBasePath is Contents/Resources/, where
++	// the build ships valve/extras.pk3 (menu fonts, icons, strings, cacert.pem)
++	char *path = SDL_GetBasePath();
++	if( path != NULL && Q_stristr( path, ".app/" ) != NULL )
++	{
++		char buf[MAX_VA_STRING];
++
++		Q_snprintf( buf, sizeof( buf ), "%s%s/extras.pk3", path, host.default_gamedir );
++		setenv( "XASH3D_EXTRAS_PAK1", buf, false );
++	}
++	if( path != NULL )
++		SDL_free( path );
+ #endif
+ 
+ 	SDL_LogSetOutputFunction( SDLash_LogOutputFunction, NULL );
+diff --git a/engine/platform/sdl3/sys_sdl3.c b/engine/platform/sdl3/sys_sdl3.c
+index f2930e10..dcb02861 100644
+--- a/engine/platform/sdl3/sys_sdl3.c
++++ b/engine/platform/sdl3/sys_sdl3.c
+@@ -103,6 +103,17 @@ void SDLash_Init( void )
+ 		Q_snprintf( buf, sizeof( buf ), "%s%s/extras.pk3", path, host.default_gamedir );
+ 		setenv( "XASH3D_EXTRAS_PAK1", buf, true );
+ 	}
++#elif XASH_APPLE
++	// MSP: in a macOS app bundle SDL_GetBasePath is Contents/Resources/, where
++	// the build ships valve/extras.pk3 (menu fonts, icons, strings, cacert.pem)
++	const char *path = SDL_GetBasePath();
++	if( path != NULL && Q_stristr( path, ".app/" ) != NULL )
++	{
++		char buf[MAX_VA_STRING];
++
++		Q_snprintf( buf, sizeof( buf ), "%s%s/extras.pk3", path, host.default_gamedir );
++		setenv( "XASH3D_EXTRAS_PAK1", buf, false );
++	}
+ #endif
+ 
+ 	// TODO: initial state, to be filled from gameinfo!
