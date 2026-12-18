@@ -1,0 +1,85 @@
+diff --git a/src/apple/file.m b/src/apple/file.m
+index 5e4fa10..cb0fb4e 100644
+--- a/src/apple/file.m
++++ b/src/apple/file.m
+@@ -34,16 +34,16 @@ void getReadonlyFilePath(const char *pathname, char outPath[kMaxFilePathLength])
+         return;
+     }
+ 
+-    NSURL *fileURL = [NSBundle.mainBundle
+-                      URLForResource:pathNameString.stringByDeletingPathExtension
+-                      withExtension:pathNameString.pathExtension];
++    // MSP: look the file up by its path under Contents/Resources, so files in
++    // subfolders (audio/) are found too
++    NSString *resourcePath = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:pathNameString];
+ 
+-    if (fileURL == nil)
++    if (resourcePath == nil || ![NSFileManager.defaultManager fileExistsAtPath:resourcePath])
+     {
+         return;
+     }
+ 
+-    strncpy(outPath, [fileURL.path cStringUsingEncoding:NSUTF8StringEncoding], kMaxFilePathLength);
++    strncpy(outPath, [resourcePath cStringUsingEncoding:NSUTF8StringEncoding], kMaxFilePathLength);
+ }
+ 
+ NSString *writableFolderPath()
+diff --git a/src/file.h b/src/file.h
+index 11e2dfd..a623c46 100644
+--- a/src/file.h
++++ b/src/file.h
+@@ -25,7 +25,7 @@
+ // installed. For those original resources bundled with the game, the openReadonlyFile function will be used.
+ // Other files will be opened with openWritableFile.
+ //
+-#define kMaxFilePathLength 256
++#define kMaxFilePathLength 1024
+ 
+ void getReadonlyFilePath(const char *pathname, char outPath[kMaxFilePathLength]);
+ void getWritableFilePath(const char *pathname, char outPath[kMaxFilePathLength]);
+diff --git a/src/sdl_common/audio.c b/src/sdl_common/audio.c
+index 3921185..e107ed8 100644
+--- a/src/sdl_common/audio.c
++++ b/src/sdl_common/audio.c
+@@ -31,10 +31,11 @@
+ #include <SDL/SDL_mixer.h>
+ #endif
+ 
++#include "../file.h"
+ #include "../logging.h"
+ #include "../system.h"
+ 
+-#define kMaxSoundFilenameLength 256
++#define kMaxSoundFilenameLength 1024
+ 
+ SoundType sndType = SoundTypeNone;
+ SoundType musType = SoundTypeInternalStandard;
+@@ -203,6 +204,14 @@ void loadMusic()
+ 
+     char filename[kMaxSoundFilenameLength] = "";
+     snprintf(filename, kMaxSoundFilenameLength, "%s/music-%s.xm", kBaseAudioFolder, musicSuffix);
++#ifdef __APPLE__
++    // MSP: the audio folder is in the app bundle's Resources
++    {
++        char resolved[kMaxFilePathLength];
++        getReadonlyFilePath(filename, resolved);
++        snprintf(filename, kMaxSoundFilenameLength, "%s", resolved);
++    }
++#endif
+ 
+     gMusic = Mix_LoadMUS(filename);
+ 
+@@ -248,6 +257,13 @@ void loadSounds()
+     for (int i = 0; i < SoundEffectCount; ++i)
+     {
+         snprintf(filename, kMaxSoundFilenameLength, "%s/%s-%s.wav", kBaseAudioFolder, gSoundEffectNames[i], effectsSuffix);
++#ifdef __APPLE__
++        {
++            char resolved[kMaxFilePathLength];
++            getReadonlyFilePath(filename, resolved);
++            snprintf(filename, kMaxSoundFilenameLength, "%s", resolved);
++        }
++#endif
+         gSoundEffectChunks[i] = Mix_LoadWAV(filename);
+     }
+ }
