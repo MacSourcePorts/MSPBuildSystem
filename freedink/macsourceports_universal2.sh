@@ -87,13 +87,16 @@ STAGE="${PWD}/build-msp/stage"
 # FreeDink itself: SDL2, SDL2_image, SDL2_mixer, SDL2_ttf, SDL2_gfx and
 # gettext from /usr/local. Each architecture is configured and built on its
 # own and the two are lipo'd, and both are configured as cross builds
-# (--build names the other architecture). gnulib's configure works out type sizes (size_t etc.)
-# by running test programs, which link the /usr/local SDL2 libraries and
-# can't load them (they're @rpath libraries and there's no rpath, on
-# purpose), and it can't size types with two -arch flags at once either.
-# Either way they come out "unknown", SIZE_MAX becomes 1 and every hash
-# table fails to allocate (a crash at startup). Cross builds use
+# (--build names the other architecture). gnulib's configure works out type
+# sizes (size_t etc.) by running test programs, which link the /usr/local
+# SDL2 libraries and can't load them (they're @rpath libraries and there's
+# no rpath, on purpose), and it can't size types with two -arch flags at
+# once either. Either way they come out "unknown", SIZE_MAX becomes 1 and
+# every hash table fails to allocate (a crash at startup). Cross builds use
 # compile-only checks, which get them right.
+# windres (the Windows resource compiler) is ruled out with the empty
+# ac_cv_prog_* values: the build machine has GNU binutils in /usr/local/bin,
+# and its windres would be picked up and fail (it can't load @rpath/libz).
 # The arm64 make install goes to a staging folder, for the translations and
 # FreeDink's own data (font, sounds).
 export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig"
@@ -115,6 +118,8 @@ for ARCH in arm64 x86_64; do
 			--prefix="${STAGE}" \
 			--disable-dependency-tracking \
 			--disable-tests \
+			ac_cv_prog_WINDRES= \
+			ac_cv_prog_ac_ct_WINDRES= \
 			CC="clang -arch ${ARCH} -mmacosx-version-min=${MINIMUM_SYSTEM_VERSION}" \
 			CXX="clang++ -arch ${ARCH} -mmacosx-version-min=${MINIMUM_SYSTEM_VERSION}" \
 			CPPFLAGS="-I/usr/local/include" \
