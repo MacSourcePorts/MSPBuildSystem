@@ -1,7 +1,7 @@
 [
     {
         "filenameGlob": "OpenSupaplex-*.dmg",
-        "sourcePortStub": "open-supaplex",
+        "sourcePortStub": "opensupaplex",
         "buildType": 1
     }
 ]
