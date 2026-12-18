@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Quake Zero-*.dmg",
+        "sourcePortStub": "quakezero",
+        "buildType": 1
+    }
+]

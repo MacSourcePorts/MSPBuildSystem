@@ -1,0 +1,76 @@
+diff --git a/code/qcommon/files.c b/code/qcommon/files.c
+index 111f351..689e468 100644
+--- a/code/qcommon/files.c
++++ b/code/qcommon/files.c
+@@ -3005,7 +3005,13 @@ static void FS_Startup(const char* gameName) {
+ 	fs_basepath = Cvar_Get("fs_basepath", Sys_DefaultInstallPath(), CVAR_INIT | CVAR_PROTECTED);
+ 	fs_basegame = Cvar_Get("fs_basegame", "", CVAR_INIT);
+ 	Cvar_Get("fs_skipWorkshop", "0", CVAR_INIT);
++#ifdef __APPLE__
++	// MSP: not a portable install -- keep config, demos and the game data in
++	// ~/Library/Application Support/QuakeLive, not next to the app
++	homePath = Sys_DefaultHomePath();
++#else
+ 	homePath = Cvar_VariableString("com_homepath")[0] ? Sys_DefaultHomePath() : NULL;
++#endif
+ 	if (!homePath || !homePath[0]) {
+ 		homePath = fs_basepath->string;
+ 	}
+diff --git a/code/qcommon/q_shared.h b/code/qcommon/q_shared.h
+index ed88c56..0a9f6e7 100644
+--- a/code/qcommon/q_shared.h
++++ b/code/qcommon/q_shared.h
+@@ -31,7 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+ #define HOMEPATH_NAME_UNIX      ".quakezero"
+ #define HOMEPATH_NAME_WIN       "quakezero"
+ #define HOMEPATH_NAME_LEGACY    "ioquakelive"
+-#define HOMEPATH_NAME_MACOSX    HOMEPATH_NAME_WIN
++#define HOMEPATH_NAME_MACOSX    "QuakeLive"
+ #define PROTOCOL_HANDLER        "quakelive"
+ #define STEAMPATH_NAME			"Quake Live"
+ #define STEAMPATH_APPID         "282440"
+diff --git a/code/sdl/sdl_glimp.c b/code/sdl/sdl_glimp.c
+index 788d454..808f797 100644
+--- a/code/sdl/sdl_glimp.c
++++ b/code/sdl/sdl_glimp.c
+@@ -424,8 +424,16 @@ static qboolean GLimp_ApplyFullscreen(int fullscreen) {
+         if (!display)
+             display = SDL_GetPrimaryDisplay();
+ 
++#ifdef __APPLE__
++        // MSP: include Retina (2x) modes. A Mac's built-in display often has
++        // no 1x mode at the desktop's "looks like" size, so leaving them out
++        // switched the display to its native resolution instead
++        if (!SDL_GetClosestFullscreenDisplayMode(display, glConfig.vidWidth, glConfig.vidHeight,
++                                                 (float)ri.Cvar_VariableIntegerValue("r_displayRefresh"), true, &mode)) {
++#else
+         if (!SDL_GetClosestFullscreenDisplayMode(display, glConfig.vidWidth, glConfig.vidHeight,
+                                                  (float)ri.Cvar_VariableIntegerValue("r_displayRefresh"), false, &mode)) {
++#endif
+             ri.Printf(PRINT_DEVELOPER, "SDL_GetClosestFullscreenDisplayMode failed: %s\n", SDL_GetError());
+             return qfalse;
+         }
+@@ -835,6 +843,23 @@ static int GLimp_SetMode(int mode, int fullscreen, qboolean noborder, qboolean f
+             GLimp_PlaceWindow(qfalse);
+         }
+ 
++#ifdef __APPLE__
++        // MSP: render at the size the window actually got. A fullscreen mode
++        // can differ from the size asked for, and rendering at the old size
++        // drew the game into the bottom-left corner of the screen
++        {
++            int pw, ph;
++
++            if (SDL_GetWindowSizeInPixels(SDL_window, &pw, &ph) && pw >= 32 && ph >= 32 &&
++                (pw != glConfig.vidWidth || ph != glConfig.vidHeight)) {
++                ri.Printf(PRINT_ALL, "...window is %d %d\n", pw, ph);
++                glConfig.vidWidth = pw;
++                glConfig.vidHeight = ph;
++                glConfig.windowAspect = (float)pw / (float)ph;
++            }
++        }
++#endif
++
+         SDL_SetWindowIcon(SDL_window, icon);
+ 
+ #ifdef USE_VULKAN_API
