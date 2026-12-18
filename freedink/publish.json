@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "FreeDink-*.dmg",
+        "sourcePortStub": "freedink",
+        "buildType": 1
+    }
+]

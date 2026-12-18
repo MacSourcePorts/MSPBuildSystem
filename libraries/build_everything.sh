@@ -173,6 +173,7 @@
 ./harfbuzz.sh
 ./ass.sh
 ./sdl2_ttf.sh
+./sdl2_gfx.sh
 ./bluray.sh
 ./ssh.sh
 ./soxr.sh

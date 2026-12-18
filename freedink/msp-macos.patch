@@ -1,0 +1,164 @@
+diff --git a/src/app.cpp b/src/app.cpp
+index 168ef00..8ff2455 100644
+--- a/src/app.cpp
++++ b/src/app.cpp
+@@ -213,8 +213,23 @@ App::App() :
+   /* setlocale (LC_ALL, ""); */
+   // log_info("LANG=%s", getenv("LANG"));  // no debug log yet
+   setlocale(LC_MESSAGES, "");
++#ifdef __APPLE__
++  /* MSP: the translations are in Contents/Resources/locale */
++  {
++    char* base = SDL_GetBasePath();
++    if (base != NULL)
++      {
++	char localedir[4096];
++	snprintf(localedir, sizeof(localedir), "%slocale", base);
++	bindtextdomain(PACKAGE, localedir);
++	bindtextdomain(PACKAGE "-gnulib", localedir);
++	SDL_free(base);
++      }
++  }
++#else
+   bindtextdomain(PACKAGE, LOCALEDIR);
+   bindtextdomain(PACKAGE "-gnulib", LOCALEDIR);
++#endif
+   textdomain(PACKAGE);
+ 
+   /* SDL can display messages in either ASCII or UTF-8. Thus we need
+diff --git a/src/gfx_fonts.cpp b/src/gfx_fonts.cpp
+index b00816e..2cedd8a 100644
+--- a/src/gfx_fonts.cpp
++++ b/src/gfx_fonts.cpp
+@@ -293,10 +293,10 @@ void set_font_color(int no, int r, int g, int b)
+  */
+ void setup_font(TTF_Font *font)
+ {
+-  char *familyname = TTF_FontFaceFamilyName(font);
++  const char *familyname = TTF_FontFaceFamilyName(font);
+   if(familyname)
+     log_info("The family name of the face in the font is: %s", familyname);
+-  char *stylename = TTF_FontFaceStyleName(font);
++  const char *stylename = TTF_FontFaceStyleName(font);
+   if(stylename)
+     log_info("The name of the face in the font is: %s", stylename);
+   log_info("The font max height is: %d", TTF_FontHeight(font));
+diff --git a/src/input.cpp b/src/input.cpp
+index b5ae21e..bd1a16d 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -91,7 +91,9 @@ void input_init(void)
+ 
+   // TODO: don't attempt to simulate mouse events from touch events -
+   // fake mouse events often are de-centered
++#ifdef SDL_HINT_ANDROID_SEPARATE_MOUSE_AND_TOUCH /* MSP: gone from newer SDL2 */
+   SDL_SetHint(SDL_HINT_ANDROID_SEPARATE_MOUSE_AND_TOUCH, "0");
++#endif
+ 
+   /* Touch devices */
+   {
+diff --git a/src/paths.cpp b/src/paths.cpp
+index 7d3c0ea..6276223 100644
+--- a/src/paths.cpp
++++ b/src/paths.cpp
+@@ -49,6 +49,22 @@
+ 
+ #include "str_util.h" /* asprintf_append */
+ 
++#ifdef __APPLE__
++/* MSP: the app bundle's Contents/Resources, with a trailing slash */
++#include "SDL.h"
++static char* msp_resources_dir()
++{
++  static char* dir = NULL;
++  if (dir == NULL)
++    {
++      dir = SDL_GetBasePath();
++      if (dir == NULL)
++	dir = strdup("./");
++    }
++  return dir;
++}
++#endif
++
+ #ifdef __ANDROID__
+ #include <unistd.h> /* chdir */
+ #include <errno.h>
+@@ -185,9 +201,14 @@ bool paths_init(char *argv0, char *refdir_opt, char *dmoddir_opt)
+ #if defined __ANDROID__ || defined _WIN32 || defined __WIN32__ || defined __CYGWIN__
+     /* "./freedink" */
+     pkgdatadir = strdup("./" PACKAGE);
++#else
++#ifdef __APPLE__
++    /* MSP: Contents/Resources/freedink (font, editor sounds) */
++    pkgdatadir = br_build_path(msp_resources_dir(), PACKAGE);
+ #else
+     /* (e.g. "/usr/share/freedink") */
+     pkgdatadir = br_build_path(BUILD_DATA_DIR, PACKAGE);
++#endif
+ #endif
+   }
+ 
+@@ -212,7 +233,13 @@ bool paths_init(char *argv0, char *refdir_opt, char *dmoddir_opt)
+        _consistent_ way across platforms. If you need an alternate
+        path, consider using ./configure --prefix=..., or contact
+        bug-freedink@gnu.org to discuss it. */
++#ifdef __APPLE__
++    /* MSP: the game data (dink/graphics, dink/tiles, ...) is in
++       Contents/Resources */
++    lookup[2] = strdup(msp_resources_dir());
++#else
+     lookup[2] = br_build_path(BUILD_DATA_DIR, "dink");
++#endif
+     lookup[3] = "/usr/local/share/games/dink";
+     lookup[4] = "/usr/local/share/dink";
+     lookup[5] = "/usr/share/games/dink";
+@@ -342,11 +369,27 @@ bool paths_init(char *argv0, char *refdir_opt, char *dmoddir_opt)
+     userappdir = (char*)malloc(MAX_PATH);
+     /* C:\Documents and Settings\name\Application Data */
+     SHGetSpecialFolderPath(NULL, userappdir, CSIDL_APPDATA, 1);
++#elif defined __APPLE__
++    /* MSP: saves in ~/Library/Application Support/DinkSmallwood/<dmod> */
++    char* envhome = getenv("HOME");
++    if (envhome != NULL)
++      {
++	const char* sub = "/Library/Application Support/DinkSmallwood";
++	userappdir = (char*)malloc(strlen(envhome) + strlen(sub) + 1);
++	strcpy(userappdir, envhome);
++	strcat(userappdir, sub);
++	char* parent = br_build_path(envhome, "Library/Application Support");
++	mkdir(parent, 0777);
++	free(parent);
++      }
++    else
++      userappdir = strdup(refdir);
+ #else
+     char* envhome = getenv("HOME");
+     if (envhome != NULL)
+       userappdir = strdup(getenv("HOME"));
+ #endif
++#ifndef __APPLE__
+     if (userappdir != NULL)
+       {
+ 	userappdir = (char*)realloc(userappdir, strlen(userappdir) + 1 + 1 + strlen(PACKAGE) + 1);
+@@ -363,8 +406,20 @@ bool paths_init(char *argv0, char *refdir_opt, char *dmoddir_opt)
+ 	// directory
+ 	userappdir = strdup(refdir);
+       }
++#endif
+   }
+ 
++#ifdef __APPLE__
++  /* MSP: the music is MIDI, which SDL_mixer plays through FluidSynth: use
++     the bundled General MIDI soundfont unless SDL_SOUNDFONTS names another */
++  {
++    char* soundfont = br_build_path(msp_resources_dir(), "GeneralUser-GS.sf2");
++    if (getenv("SDL_SOUNDFONTS") == NULL && access(soundfont, R_OK) == 0)
++      setenv("SDL_SOUNDFONTS", soundfont, 0);
++    free(soundfont);
++  }
++#endif
++
+   log_info("datadir = %s", BUILD_DATA_DIR);
+   log_info("pkgdatadir = %s", pkgdatadir);
+   log_info("refdir = %s", refdir);

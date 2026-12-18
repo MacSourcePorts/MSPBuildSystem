@@ -122,6 +122,7 @@ export RIST_URL="https://code.videolan.org/rist/librist/-/archive/v0.2.11/libris
 export RUBBERBAND_URL="https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2"
 export SAMPLERATE_URL="https://github.com/libsndfile/libsamplerate/archive/refs/tags/0.2.2.tar.gz"
 export SDL12COMPAT_URL="https://github.com/libsdl-org/sdl12-compat/archive/refs/tags/release-1.2.76.tar.gz"
+export SDL2_GFX_URL="https://www.ferzkopp.net/Software/SDL2_gfx/SDL2_gfx-1.0.4.tar.gz"
 export SDL2_IMAGE_URL="https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.10/SDL2_image-2.8.10.tar.gz"
 export SDL2_MIXER_URL="https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz"
 export SDL2_NET_URL="https://github.com/libsdl-org/SDL_net/releases/download/release-2.2.0/SDL2_net-2.2.0.tar.gz"
