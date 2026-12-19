@@ -83,17 +83,17 @@ def extract_version_tuple(tag):
 
         'v1.3.4'          -> (1, 3, 4)
         '1.3.4'           -> (1, 3, 4)
-        'QUAKE2_8_70'     -> (8, 70)
-        'QUAKE2_4_00'     -> (4, 0)
-        'QUAKE2_8_00_RC1' -> (8, 0, 1)   -- see caveat below
+        'QUAKE2_8_70'     -> (2, 8, 70)  -- see caveat below
+        'QUAKE2_8_00_RC1' -> (2, 8, 0, 1)  -- see caveat below
         '1.1.16-2'        -> (1, 1, 16, 2)
-        'QUAKE2_WIN32_TEST1' -> (32, 1)  -- see caveat below
+        'QUAKE2_WIN32_TEST1' -> (2, 32, 1)  -- see caveat below
 
     IMPORTANT: this is naive digit-extraction, so a project-name prefix
     that itself contains a number ("QUAKE2_...") contributes a spurious
-    leading component to every tag's tuple. That's harmless as long as
-    it's *constant* across every tag in the project (it cancels out in
-    every comparison), which is the normal case.
+    leading component to every tag's tuple. That's harmless only if the
+    published buildVersion carries the same prefix. If the site shows a
+    clean "8.70", QUAKE2_8_80 -> (2, 8, 80) loses to (8, 70) and is never
+    built: pass an `extractor` that strips the prefix (see yquake2.py).
 
     What is NOT harmless: non-release tags whose *suffix* contains
     digits that aren't part of the version -- 'QUAKE2_WIN32_TEST1'

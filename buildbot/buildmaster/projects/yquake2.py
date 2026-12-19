@@ -7,15 +7,24 @@ import re
 from buildbot.plugins import steps, util, changes, schedulers
 from projects.version_guard import (
     VersionGuard,
+    extract_version_tuple,
     RecordBuiltTag,
     scheduler_in,
     and_steps,
-    make_dmg_extractor,
     is_publish_machine,
     RequireProperty,
 )
+from projects.latest_code import make_release_extractor
 
 _yquake2_release_re = re.compile(r'^QUAKE2_\d+_\d+$')
+
+
+def yquake2_version_tuple(value):
+    """QUAKE2_8_80 (tag) and 8.80 (site) -> (8, 80). The default extractor
+    also counts the 2 in "QUAKE2", giving (2, 8, 80) for the tag, which
+    never outranks the site's (8, 70), so new releases got skipped."""
+    return extract_version_tuple((value or "").removeprefix("QUAKE2_"))
+
 
 yquake2_guard = VersionGuard(
     project_name="yquake2",
@@ -24,6 +33,7 @@ yquake2_guard = VersionGuard(
     force_scheduler_names={"yquake2-force"},
     meta_url="https://www.macsourceports.com/meta.json",
     meta_stub="yquake2",
+    extractor=yquake2_version_tuple,
 )
 
 yquake2_publish_schedulers = {"yquake2-changes", "yquake2-publish"}
@@ -174,7 +184,7 @@ yquake2_factory.addStep(steps.SetPropertyFromCommand(
     workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/yquake2"),
     name="Run Build Script",
     haltOnFailure=True,
-    extract_fn=make_dmg_extractor("yquake2_dmg_path"),
+    extract_fn=make_release_extractor("yquake2_dmg_path", "yquake2_version"),
     doStepIf=yquake2_guard.should_build,
 ))
 
@@ -185,13 +195,20 @@ yquake2_factory.addStep(RequireProperty(
     haltOnFailure=True,
 ))
 
+yquake2_factory.addStep(RequireProperty(
+    "yquake2_version",
+    name="Verify Build Reported a Version",
+    doStepIf=yquake2_guard.should_build,
+    haltOnFailure=True,
+))
+
 yquake2_factory.addStep(steps.ShellCommand(
     command=[
         "python3",
         os.path.expanduser("~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/common/publish_release.py"),
         "--project", "yquake2",
-        "--tag", util.Interpolate("yquake2_%(prop:yquake2_latest_tag)s"),
-        "--version", util.Property('yquake2_latest_tag'),
+        "--tag", util.Interpolate("yquake2_%(prop:yquake2_version)s"),
+        "--version", util.Property('yquake2_version'),
         "--dmg", util.Property('yquake2_dmg_path')
     ],
     workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/yquake2"),
