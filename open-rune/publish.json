@@ -1,7 +1,7 @@
 [
     {
         "filenameGlob": "Open Rune-*.dmg",
-        "sourcePortStub": "open-rune",
+        "sourcePortStub": "openrune",
         "buildType": 1
     }
 ]

@@ -1,7 +1,7 @@
 [
     {
-        "filenameGlob": "C-Dogs.SDL-*.dmg",
-        "sourcePortStub": "cdogs-sdl",
+        "filenameGlob": "C-Dogs SDL-*.dmg",
+        "sourcePortStub": "cdogssdl",
         "buildType": 1
     }
 ]
