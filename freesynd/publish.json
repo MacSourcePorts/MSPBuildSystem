@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "FreeSynd-*.dmg",
+        "sourcePortStub": "freesynd",
+        "buildType": 1
+    }
+]

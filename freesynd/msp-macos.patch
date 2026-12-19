@@ -1,0 +1,389 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a2201e2..3bac965 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -112,10 +112,14 @@ else()
+     message(STATUS "Doxygen not found, not building docs")
+ endif()
+ 
+-find_package(Catch2 3 REQUIRED)
+-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+-    include(CTest)
+-    include(Catch)
++# Catch2 is only needed for the unit tests
++option(BUILD_TESTING "Build the unit tests" ON)
++if(BUILD_TESTING)
++    find_package(Catch2 3 REQUIRED)
++    if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
++        include(CTest)
++        include(Catch)
++    endif()
+ endif()
+ 
+ 
+diff --git a/engine/src/base_app.cpp b/engine/src/base_app.cpp
+index a12f035..171167c 100644
+--- a/engine/src/base_app.cpp
++++ b/engine/src/base_app.cpp
+@@ -121,6 +121,17 @@ bool BaseApp::initialize() {
+         const CliParam& param = getCliParam();
+         context_->readConfiguration(param.getIniPath(), param.getUserConfDir());
+ 
++#ifdef __APPLE__
++        if (!fs_utl::File::isOriginalDataFound()) {
++            throw InitializationFailedException(
++                "The Syndicate game files were not found.\n\n"
++                "Copy the files from your copy of Syndicate to the folder "
++                "Library/Application Support/Syndicate in your home folder, then open FreeSynd again.\n\n"
++                "Copy either the contents of the game's DATA folder (SYNDICAT/DATA in the GOG version) "
++                "or the whole game folder.");
++        }
++#endif
++
+         if (context_->isTestFiles()) {
+             if (!fs_utl::File::testOriginalData()) {
+                 throw InitializationFailedException("Original files are not correct. Check logs for details");
+diff --git a/engine/src/system/sdl/system_sdl.cpp b/engine/src/system/sdl/system_sdl.cpp
+index a066183..76a4f54 100644
+--- a/engine/src/system/sdl/system_sdl.cpp
++++ b/engine/src/system/sdl/system_sdl.cpp
+@@ -52,9 +52,15 @@ SystemSDL::SystemSDL() {
+     pCursorTexture_ = nullptr;
+     pWindow_ = nullptr;
+     pRenderer_ = nullptr;
++    pFrameTexture_ = nullptr;
+ }
+ 
+ SystemSDL::~SystemSDL() {
++    if (pFrameTexture_) {
++        SDL_DestroyTexture(pFrameTexture_);
++        pFrameTexture_ = nullptr;
++    }
++
+     if (pCursorTexture_) {
+         SDL_DestroyTexture(pCursorTexture_);
+         pCursorTexture_ = nullptr;
+@@ -101,8 +107,15 @@ void SystemSDL::initialize(bool fullscreen) {
+     // initialize the screen to black
+     SDL_SetRenderDrawColor(pRenderer_, 0, 0, 0, 255);
+     SDL_RenderClear(pRenderer_);
+-    // in case we are fullscreen and did not specify dimensions
+-    SDL_RenderSetLogicalSize(pRenderer_, fs_eng::kScreenWidth, fs_eng::kScreenHeight);
++    // The game draws on a texture of the original size that is then scaled to
++    // the window. SDL_RenderSetLogicalSize is not enough: resetViewport()
++    // loses its centering when the window isn't the same shape as the game
++    pFrameTexture_ = SDL_CreateTexture(pRenderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
++                                        fs_eng::kScreenWidth, fs_eng::kScreenHeight);
++    if (pFrameTexture_ == nullptr || SDL_SetRenderTarget(pRenderer_, pFrameTexture_)) {
++        throw InitializationFailedException(std::format("Critical error, SDL could not be initialized! SDL Error :  {}", SDL_GetError()));
++    }
++    SDL_RenderClear(pRenderer_);
+ 
+     // Init SDL_Image library
+     int sdlImgFlags = IMG_INIT_PNG;
+@@ -145,12 +158,33 @@ SDL_Window * SystemSDL::createWindow(bool fullscreen) {
+                              0, 0,
+                              SDL_WINDOW_FULLSCREEN_DESKTOP);
+     } else {
++#ifdef __APPLE__
++        // 640x400 is tiny on a current display: open at twice the size if it
++        // fits. The window can be resized or made full screen (green button),
++        // updateScreen() takes care of the scaling.
++        int scale = 2;
++        SDL_Rect usable;
++        if (SDL_GetDisplayUsableBounds(0, &usable) == 0 &&
++            (usable.w < fs_eng::kScreenWidth * 2 || usable.h < fs_eng::kScreenHeight * 2 + 40)) {
++            scale = 1;
++        }
++        sdlWindow = SDL_CreateWindow("FreeSynd",
++                          SDL_WINDOWPOS_CENTERED,
++                          SDL_WINDOWPOS_CENTERED,
++                          fs_eng::kScreenWidth * scale, fs_eng::kScreenHeight * scale,
++                          SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
++                          );
++        if (sdlWindow) {
++            SDL_SetWindowMinimumSize(sdlWindow, fs_eng::kScreenWidth, fs_eng::kScreenHeight);
++        }
++#else
+         sdlWindow = SDL_CreateWindow("Freesynd",
+                           SDL_WINDOWPOS_UNDEFINED,
+                           SDL_WINDOWPOS_UNDEFINED,
+                           fs_eng::kScreenWidth, fs_eng::kScreenHeight,
+                           SDL_WINDOW_SHOWN
+                           );
++#endif
+     }
+ 
+     return sdlWindow;
+@@ -185,12 +219,47 @@ void SystemSDL::updateScreen() {
+         update_cursor_ = false;
+     }
+ 
++    // Scale the frame to the window, with black bars if the shapes differ
++    SDL_SetRenderTarget(pRenderer_, nullptr);
++    SDL_SetRenderDrawColor(pRenderer_, 0x00, 0x00, 0x00, 0xFF);
++    SDL_RenderClear(pRenderer_);
++    int outputWidth = fs_eng::kScreenWidth;
++    int outputHeight = fs_eng::kScreenHeight;
++    SDL_GetRendererOutputSize(pRenderer_, &outputWidth, &outputHeight);
++    SDL_Rect frame = fitFrame(outputWidth, outputHeight);
++    SDL_RenderCopy(pRenderer_, pFrameTexture_, nullptr, &frame);
++
+     // Flip screen
+     SDL_RenderPresent( pRenderer_ );
++    SDL_SetRenderTarget(pRenderer_, pFrameTexture_);
++}
++
++SDL_Rect SystemSDL::fitFrame(int width, int height) {
++    SDL_Rect frame {0, 0, width, height};
++    if (width * fs_eng::kScreenHeight > height * fs_eng::kScreenWidth) {
++        frame.w = height * fs_eng::kScreenWidth / fs_eng::kScreenHeight;
++        frame.x = (width - frame.w) / 2;
++    } else {
++        frame.h = width * fs_eng::kScreenHeight / fs_eng::kScreenWidth;
++        frame.y = (height - frame.h) / 2;
++    }
++    return frame;
++}
++
++Point2D SystemSDL::windowToFrame(int x, int y) {
++    int width = fs_eng::kScreenWidth;
++    int height = fs_eng::kScreenHeight;
++    SDL_GetWindowSize(pWindow_, &width, &height);
++    SDL_Rect frame = fitFrame(width, height);
++    Point2D point;
++    // a pointer over the black bars counts as being at the edge
++    point.x = std::clamp((x - frame.x) * fs_eng::kScreenWidth / std::max(frame.w, 1), 0, fs_eng::kScreenWidth - 1);
++    point.y = std::clamp((y - frame.y) * fs_eng::kScreenHeight / std::max(frame.h, 1), 0, fs_eng::kScreenHeight - 1);
++    return point;
+ }
+ 
+ bool SystemSDL::resetRenderTarget() {
+-    if (SDL_SetRenderTarget( pRenderer_, NULL )) {
++    if (SDL_SetRenderTarget( pRenderer_, pFrameTexture_ )) {
+         FSERR(Log::k_FLG_GFX, "SystemSDL", "resetRenderTarget", ("Critical error, Could not reset target texture! SDL Error : %s", SDL_GetError()))
+         return false;
+     }
+@@ -369,23 +438,32 @@ bool SystemSDL::pumpEvents(FS_Event &evtOut) {
+             break;
+         case SDL_MOUSEBUTTONUP:
+             evtOut.button.type = EVT_MSE_UP;
+-            evtOut.button.x = evtIn.button.x;
+-            evtOut.button.y = cursor_y_ = evtIn.button.y;
++            {
++            Point2D pos = windowToFrame(evtIn.button.x, evtIn.button.y);
++            evtOut.button.x = cursor_x_ = pos.x;
++            evtOut.button.y = cursor_y_ = pos.y;
++            }
+             evtOut.button.button = evtIn.button.button;
+             evtOut.button.keyMods = keyModState_;
+             break;
+         case SDL_MOUSEBUTTONDOWN:
+             evtOut.button.type = EVT_MSE_DOWN;
+-            evtOut.button.x = evtIn.button.x;
+-            evtOut.button.y = cursor_y_ = evtIn.button.y;
++            {
++            Point2D pos = windowToFrame(evtIn.button.x, evtIn.button.y);
++            evtOut.button.x = cursor_x_ = pos.x;
++            evtOut.button.y = cursor_y_ = pos.y;
++            }
+             evtOut.button.button = evtIn.button.button;
+             evtOut.button.keyMods = keyModState_;
+             break;
+         case SDL_MOUSEMOTION:
+             update_cursor_ = true;
+             evtOut.motion.type = EVT_MSE_MOTION;
+-            evtOut.motion.x = cursor_x_ = evtIn.motion.x;
+-            evtOut.motion.y = cursor_y_ = evtIn.motion.y;
++            {
++            Point2D pos = windowToFrame(evtIn.motion.x, evtIn.motion.y);
++            evtOut.motion.x = cursor_x_ = pos.x;
++            evtOut.motion.y = cursor_y_ = pos.y;
++            }
+             evtOut.motion.state = evtIn.motion.state;
+             evtOut.motion.keyMods = keyModState_;
+             break;
+@@ -599,7 +677,10 @@ bool SystemSDL::loadCursorSprites() {
+  * \return See SDL_GetMouseState.
+  */
+ uint32_t SystemSDL::getMousePos(Point2D &point) {
+-    return SDL_GetMouseState(&(point.x), &(point.y));
++    int x, y;
++    uint32_t state = SDL_GetMouseState(&x, &y);
++    point = windowToFrame(x, y);
++    return state;
+ }
+ 
+ void SystemSDL::hideCursor() {
+diff --git a/engine/src/system/sdl/system_sdl.h b/engine/src/system/sdl/system_sdl.h
+index 6c87399..13f5210 100644
+--- a/engine/src/system/sdl/system_sdl.h
++++ b/engine/src/system/sdl/system_sdl.h
+@@ -122,6 +122,11 @@ protected:
+     //! Sets the key arguments with some key codes
+     void fillKeyEvent(SDL_Keysym sym, FS_Event &evtOut);
+ 
++    //! Returns where the game's frame goes in an area of the given size
++    static SDL_Rect fitFrame(int width, int height);
++    //! Converts a position in the window to a position in the game's frame
++    Point2D windowToFrame(int x, int y);
++
+ protected:
+     /*! A constant that holds the cursor icon width and height.*/
+     static const int kCursorWidth;
+@@ -140,6 +145,11 @@ protected:
+     SDL_Window *pWindow_;
+     //! The renderer is necessary to manipulate SDL_Texture and use graphic acceleration
+     SDL_Renderer *pRenderer_;
++    /*!
++     * The game's frame: everything is drawn on it at the original size, then
++     * updateScreen() scales it to the window, keeping its shape.
++     */
++    SDL_Texture *pFrameTexture_;
+ 
+     /*!
+      * A texture that holds all cursors images.
+diff --git a/utils/include/fs-utils/io/file.h b/utils/include/fs-utils/io/file.h
+index 02c7dfa..a08453c 100644
+--- a/utils/include/fs-utils/io/file.h
++++ b/utils/include/fs-utils/io/file.h
+@@ -63,6 +63,8 @@ namespace fs_utl {
+ 
+         //! Tests Syndicate original data for existence and correctness
+         static bool testOriginalData();
++        //! Returns true if the original data folder holds the Syndicate data files
++        static bool isOriginalDataFound();
+ 
+         //*************************************
+         // Freesynd files apis
+diff --git a/utils/src/file.cpp b/utils/src/file.cpp
+index 972ad4e..b477e98 100644
+--- a/utils/src/file.cpp
++++ b/utils/src/file.cpp
+@@ -110,6 +110,44 @@ static bool getResourcePath(fs::path& resourcePath) {
+     free(buf);
+     return true;
+ }
++
++/*!
++ * Return ~/Library/Application Support/Syndicate. It holds the original
++ * game's files, the user configuration and the saved games.
++ */
++static fs::path getAppSupportPath() {
++    const char *home = getenv("HOME");
++    return fs::path(home ? home : ".") / "Library" / "Application Support" / "Syndicate";
++}
++
++/*!
++ * Return true if the folder holds the game's data files. Looks for one of the
++ * menu sprite files, which a Syndicate Plus install has only in the data
++ * folder of the original game.
++ */
++static bool isSyndicateDataFolder(const fs::path& folder) {
++    std::error_code ec;
++    return fs::exists(folder / "MSPR-0.DAT", ec) || fs::exists(folder / "mspr-0.dat", ec);
++}
++
++/*!
++ * Find the original data under Application Support/Syndicate: either the
++ * contents of the DATA folder, the DATA folder itself, or the game's whole
++ * folder (GOG's Syndicate Plus has the original game in SYNDICAT/DATA).
++ */
++static fs::path findOriginalData() {
++    const fs::path root = getAppSupportPath();
++    std::error_code ec;
++    fs::create_directories(root, ec);
++
++    for (const char *sub : { "", "DATA", "data", "SYNDICAT/DATA", "syndicat/data", "SYND/DATA", "synd/data" }) {
++        fs::path folder = *sub ? root / sub : root;
++        if (isSyndicateDataFolder(folder)) {
++            return folder;
++        }
++    }
++    return root;
++}
+ #endif
+ 
+ 
+@@ -124,7 +162,7 @@ static bool getResourcePath(fs::path& resourcePath) {
+         CFStringRef key = CFSTR("data_dir");
+         CFStringRef value;
+         // For converting CFStringRef to std:string
+-        const CFIndex kCStringSize = 128;
++        const CFIndex kCStringSize = 1024;
+         char temporaryCString[kCStringSize];
+ 
+         // Read the "data_dir" preference.
+@@ -140,8 +178,8 @@ static bool getResourcePath(fs::path& resourcePath) {
+             CFRelease(key);
+             delete oldDataDirAsStr;
+         } else {
+-            // Sets a default dir that will be seen as to be set
+-            freesyndIni.add("data_dir", "To_Be_Set");
++            // Not set : setOriginalDataFolder() will look in Application Support
++            freesyndIni.add("data_dir", "");
+         }
+ 
+         // Read the freesynd_data_dir preference
+@@ -222,15 +260,19 @@ static bool getResourcePath(fs::path& resourcePath) {
+ 
+         // We need to use default path and create folder if it does not exist
+         // On all platforms, we use the user's home folder.
++    #ifdef __APPLE__
++        userConfFolderPath_ = getAppSupportPath();
++    #else
+     #ifdef _WIN32
+         // on Windows, home is defined using USERPROFILE env variable
+         userConfFolderPath_ = getenv("USERPROFILE");
+     #else
+-        // Under unix (and Mac) it's in the user home directory
++        // Under unix it's in the user home directory
+         userConfFolderPath_ = getenv("HOME");
+     #endif
+ 
+         userConfFolderPath_ /= ".freesynd";
++    #endif
+ 
+         if (!fs::exists(userConfFolderPath_)) {
+             LOG(Log::k_FLG_IO, "File", "getOrCreateUserConfFolder", ("Creating user config folder %s", userConfFolderPath_.string().c_str()));
+@@ -358,6 +400,7 @@ static bool getResourcePath(fs::path& resourcePath) {
+ 
+     #if defined(__APPLE__)
+         // Under Mac, it can't be in the bundle as user should not access it
++        dataPath_ = findOriginalData();
+     #else
+         // Under Windows/unix it's in the same directory as our data
+         dataPath_ = ourDataPath_;
+@@ -486,6 +529,12 @@ static bool getResourcePath(fs::path& resourcePath) {
+         }
+     }
+ 
++    bool File::isOriginalDataFound() {
++        std::error_code ec;
++        return fs::exists(getOriginalDataFullPath("mspr-0.dat", false), ec) ||
++            fs::exists(getOriginalDataFullPath("mspr-0.dat", true), ec);
++    }
++
+     bool File::testOriginalData() {
+ 
+         FSINFO(Log::k_FLG_IO, "File", "testOriginalData", ("Testing original Syndicate data..."));
+@@ -519,15 +568,16 @@ static bool getResourcePath(fs::path& resourcePath) {
+                         continue;
+                     }
+                     if (ui_crc32 != CRC::Calculate(data, sz, CRC::CRC_32())) {
+-                        rsp = false;
+-                        FSERR(Log::k_FLG_IO, "App", "testOriginalData", ("file test failed \"%s\"", flname.c_str()));
++                        // Only a warning: the checksums are for one release of the game, and GOG's
++                        // has different briefings (miss*.dat) and sounds (sound-0) that work too
++                        FSINFO(Log::k_FLG_IO, "App", "testOriginalData", ("file is from another release of the game \"%s\"", flname.c_str()));
+                     }
+                     delete[] data;
+                 }
+             }
+         }
+         if (rsp) {
+-            FSINFO(Log::k_FLG_IO, "App", "testOriginalData", ("Test passed. CRC32 for data is correct."));
++            FSINFO(Log::k_FLG_IO, "App", "testOriginalData", ("Test passed. All data files are present."));
+         } else {
+             FSERR(Log::k_FLG_IO, "File", "testOriginalData", ("failed to test original Syndicate data..."))
+         }
