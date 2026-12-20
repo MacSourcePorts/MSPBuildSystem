@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "REminiscence-*.dmg",
+        "sourcePortStub": "reminiscence",
+        "buildType": 1
+    }
+]
