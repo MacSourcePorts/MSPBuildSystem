@@ -30,9 +30,11 @@ cd ../../${PROJECT_NAME}
 
 # macOS support: the macOS build target, POSIX code paths, clang fixes, and
 # the game data in ~/Library/Application Support/civctp2 -- see the patch.
-# Skip if it's already applied.
+# Skip if it's already applied. --3way merges it when upstream has changed the
+# code around it (or taken one of the fixes); a real conflict still stops the
+# build. It stages the changes, so use "git diff HEAD" to regenerate the patch.
 if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
-	git apply "${PATCH_DIR}/msp-macos.patch"
+	git apply --3way "${PATCH_DIR}/msp-macos.patch"
 fi
 
 if [ -n "$2" ]; then

@@ -1,5 +1,5 @@
 diff --git a/ctp2_code/ai/diplomacy/diplomat.cpp b/ctp2_code/ai/diplomacy/diplomat.cpp
-index 52cb39cb0..fd8c400aa 100644
+index ea0de95fd..2a97e8bc5 100644
 --- a/ctp2_code/ai/diplomacy/diplomat.cpp
 +++ b/ctp2_code/ai/diplomacy/diplomat.cpp
 @@ -117,7 +117,7 @@
@@ -11,20 +11,6 @@ index 52cb39cb0..fd8c400aa 100644
  #include "../ctp/cifm.h"
  #define fopen(a, b) ci_fopen(a, b)
  #endif
-diff --git a/ctp2_code/ai/strategy/goals/Goal.cpp b/ctp2_code/ai/strategy/goals/Goal.cpp
-index 07194eb9c..94b76a143 100644
---- a/ctp2_code/ai/strategy/goals/Goal.cpp
-+++ b/ctp2_code/ai/strategy/goals/Goal.cpp
-@@ -3532,7 +3532,9 @@ GOAL_RESULT Goal::Execute_Task()
- 					// the real committed total for both so the Needed vs
- 					// Current Attacking Strength lines show what
- 					// Needs_Transporter() itself just compared.
-+#if defined(_DEBUG) || defined(USE_LOGGING)
- 					Log_Strength_Debug_Info(m_current_attacking_strength);
-+#endif
- 
- 					Set_Needs_Transporter(agent_ptr);
- 					return GOAL_NEEDS_TRANSPORT;
 diff --git a/ctp2_code/ctp/c3.h b/ctp2_code/ctp/c3.h
 index 4a0096ffe..b071c6f36 100644
 --- a/ctp2_code/ctp/c3.h
@@ -39,7 +25,7 @@ index 4a0096ffe..b071c6f36 100644
  #include "cifm.h"
  #define fopen(a, b) ci_fopen(a, b)
 diff --git a/ctp2_code/ctp/civ3_main.cpp b/ctp2_code/ctp/civ3_main.cpp
-index 58a878f7c..9a01d76aa 100644
+index efd2c05e8..3901c44a7 100644
 --- a/ctp2_code/ctp/civ3_main.cpp
 +++ b/ctp2_code/ctp/civ3_main.cpp
 @@ -179,6 +179,9 @@
@@ -548,6 +534,22 @@ index 7ede2c0e9..d8cb5d02e 100644
  
  	void DelPointers()
      {
+diff --git a/ctp2_code/gs/newdb/Makefile.am b/ctp2_code/gs/newdb/Makefile.am
+index dd67d6539..1aef07a1e 100644
+--- a/ctp2_code/gs/newdb/Makefile.am
++++ b/ctp2_code/gs/newdb/Makefile.am
+@@ -139,6 +139,11 @@ newdb_CDBSTAMPFILES = \
+ 
+ # Rules for generated sources
+ 
++# One .cdb file yields several records, each with its own rule, so a parallel
++# make runs ctpdb several times at once over the same files and can leave some
++# of them empty. Build this directory serially.
++.NOTPARALLEL:
++
+ lex.dbl.c: $(ctp2_code)/gs/newdb/DBLexer.l
+ 	$(LEX) -i -Pdbl -olex.dbl.c $<
+ 
 diff --git a/ctp2_code/gs/world/wldgen.cpp b/ctp2_code/gs/world/wldgen.cpp
 index 181239857..2174b97f5 100644
 --- a/ctp2_code/gs/world/wldgen.cpp
