@@ -11,7 +11,9 @@ For each port listed in thirdparty.json:
   2. For each configured buildType, find the one release asset matching
      "assetGlob" (or "assetRegex", when a glob can't tell files apart). Zero or several matches is a problem for that port
      (upstream renamed its files, or hasn't finished uploading them) and
-     the port is skipped.
+     the port is skipped. For projects that tag releases on GitHub but host
+     the files elsewhere (OpenTTD), "urlTemplate" gives the download URL
+     instead, and the file has to actually exist there.
   3. If the asset's download URL differs from the builds[] entry's
      downloadURL, update downloadURL / version / buildDate on that entry
      and bump the port's lastUpdated.
@@ -45,6 +47,9 @@ thirdparty.json entry format:
             { "buildType": 4, "assetGlob": "OpenMW-*-macOS-x86_64.dmg" }
                                                    (a build can add "ourBuild": true --
                                                     see above)
+                                                   (instead of assetGlob, a build can have
+                                                    "urlTemplate": "https://.../{version}/x-{version}.dmg";
+                                                    {version} and {tag} are filled in)
         ]
     }
 
@@ -109,9 +114,9 @@ def load_thirdparty_manifest(path: Path) -> list:
             sys.exit(f"{path}: entry {i} ({entry['sourcePortStub']}) has socialCooldownDays -- "
                      f"that setting now lives in social_cooldown.json")
         for j, b in enumerate(entry["builds"]):
-            if "buildType" not in b or ("assetGlob" in b) == ("assetRegex" in b):
+            if "buildType" not in b or sum(k in b for k in ("assetGlob", "assetRegex", "urlTemplate")) != 1:
                 sys.exit(f"{path}: entry {i} ({entry['sourcePortStub']}) build {j} needs "
-                         f"'buildType' and exactly one of 'assetGlob' / 'assetRegex'")
+                         f"'buildType' and exactly one of 'assetGlob' / 'assetRegex' / 'urlTemplate'")
     return manifest
 
 
@@ -170,6 +175,29 @@ def asset_matches(name: str, build: dict) -> bool:
     return fnmatch.fnmatch(name, build["assetGlob"])
 
 
+def url_from_template(template: str, tag: str, version: str) -> str:
+    return (template.replace("{version}", urllib.parse.quote(version))
+                    .replace("{tag}", urllib.parse.quote(tag)))
+
+
+def url_problem(url: str):
+    """None if there's a file at url, otherwise what went wrong. Asks for one
+    byte rather than using HEAD, which some hosts (OpenTTD's CDN) reject."""
+    # curl rather than urllib: python.org Pythons don't use the system's CA certs.
+    result = subprocess.run(
+        ["curl", "-sSL", "-r", "0-0", "--max-time", "30", "--max-filesize", "1000000",
+         "-o", "/dev/null", "-w", "%{http_code} %{content_type}", url],
+        capture_output=True, text=True,
+    )
+    status, _, content_type = result.stdout.partition(" ")
+    if status not in ("200", "206"):
+        return f"HTTP {status}" if status not in ("", "000") else result.stderr.strip()
+    # A "not found" page served as a success isn't a download.
+    if content_type.startswith("text/html"):
+        return "got a web page, not a file"
+    return None
+
+
 def find_thirdparty_entry(port, build_type: int, our_build: bool = False):
     """The builds[] entry to update: the non-MSPBuild one for buildType, or
     for an "ourBuild" build, the MSPBuild one."""
@@ -215,19 +243,28 @@ def check_port(entry: dict, ports: list):
             kind = "MSPBuild" if our_build else "non-MSPBuild"
             problems.append(f"{stub} buildType {build_type}: no {kind} builds[] entry to update")
             continue
-        matches = [a for a in uploaded if asset_matches(a["name"], b)]
-        if len(matches) != 1:
-            names = [a["name"] for a in matches] or "none"
-            problems.append(
-                f"{stub} buildType {build_type}: release {release['tag_name']} has "
-                f"{len(matches)} assets matching '{b.get('assetGlob') or b['assetRegex']}' ({names})"
-            )
-            continue
-        new_url = matches[0]["browser_download_url"]
+        if "urlTemplate" in b:
+            new_url = url_from_template(b["urlTemplate"], release["tag_name"], version)
+        else:
+            matches = [a for a in uploaded if asset_matches(a["name"], b)]
+            if len(matches) != 1:
+                names = [a["name"] for a in matches] or "none"
+                problems.append(
+                    f"{stub} buildType {build_type}: release {release['tag_name']} has "
+                    f"{len(matches)} assets matching '{b.get('assetGlob') or b['assetRegex']}' ({names})"
+                )
+                continue
+            new_url = matches[0]["browser_download_url"]
         # Compare decoded: the API gives ".../download/releases/1.1.1/..." where
         # the site may have the equivalent ".../download/releases%2F1.1.1/...".
         if urllib.parse.unquote(target.get("downloadURL") or "") == urllib.parse.unquote(new_url):
             continue
+        if "urlTemplate" in b:
+            problem = url_problem(new_url)
+            if problem:
+                problems.append(f"{stub} buildType {build_type}: release {release['tag_name']} "
+                                f"isn't at {new_url} ({problem})")
+                continue
         updates.append((target, port, {
             "downloadURL": new_url,
             "version": version,

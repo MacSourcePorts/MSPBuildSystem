@@ -29,6 +29,15 @@
         ]
     },
     {
+        "sourcePortStub": "awayteamef",
+        "repo": "marinohardin/AwayTeamEF",
+        "tagRegex": "^macos-v\\d",
+        "versionRegex": "^macos-v(.*)$",
+        "builds": [
+            { "buildType": 3, "assetGlob": "EliteForce-MacOS-*-arm64.dmg" }
+        ]
+    },
+    {
         "sourcePortStub": "billyfrontier",
         "repo": "jorio/BillyFrontier",
         "versionRegex": "^v?(.*)$",
@@ -91,6 +100,23 @@
         ]
     },
     {
+        "sourcePortStub": "dunelegacy",
+        "repo": "dunecity-project/dunecity",
+        "tagRegex": "^v\\d",
+        "versionRegex": "^v(.*)$",
+        "builds": [
+            { "buildType": 3, "assetGlob": "DuneCity-*-macOS.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "ecwolf",
+        "repo": "ECWolfEngine/ECWolf",
+        "builds": [
+            { "buildType": 1, "assetGlob": "ecwolf-*.dmg" },
+            { "buildType": 2, "assetGlob": "ecwolf-*.dmg" }
+        ]
+    },
+    {
         "sourcePortStub": "eternityengine",
         "repo": "team-eternity/eternity",
         "builds": [
@@ -133,6 +159,22 @@
         ]
     },
     {
+        "sourcePortStub": "inceptionre",
+        "repo": "telltaleatheist/inception-re",
+        "tagRegex": "^chi-v\\d",
+        "versionRegex": "^chi-v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "CHI-Rebuild-*-mac.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "incubation",
+        "repo": "maikschulz/incubation",
+        "builds": [
+            { "buildType": 3, "assetGlob": "Incubation-*.dmg" }
+        ]
+    },
+    {
         "sourcePortStub": "iortcwmp",
         "repo": "iortcw/iortcw",
         "builds": [
@@ -158,6 +200,42 @@
         "repo": "sacredbanana/lab3d-sdl",
         "builds": [
             { "buildType": 1, "assetGlob": "Kens-Labyrinth-macOS-Universal.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "mech1re",
+        "repo": "telltaleatheist/mech1-re",
+        "tagRegex": "^mw1r-v\\d",
+        "versionRegex": "^mw1r-v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "Mech1-v*-mac.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "mech1remake",
+        "repo": "telltaleatheist/mech1-remake-re",
+        "tagRegex": "^mw1-v\\d",
+        "versionRegex": "^mw1-v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "Mech1-Remake-v*-mac.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "mech3pmre",
+        "repo": "telltaleatheist/mech3-pm-re",
+        "tagRegex": "^pm-v\\d",
+        "versionRegex": "^pm-v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "Mech3-PM-v*-mac.dmg" }
+        ]
+    },
+    {
+        "sourcePortStub": "mech3re",
+        "repo": "telltaleatheist/mech3-re",
+        "tagRegex": "^v\\d",
+        "versionRegex": "^v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "Mech3-v*-mac.dmg" }
         ]
     },
     {
@@ -267,6 +345,13 @@
         ]
     },
     {
+        "sourcePortStub": "openttd",
+        "repo": "OpenTTD/OpenTTD",
+        "builds": [
+            { "buildType": 1, "urlTemplate": "https://cdn.openttd.org/openttd-releases/{version}/openttd-{version}-macos-universal.dmg" }
+        ]
+    },
+    {
         "sourcePortStub": "openxwa",
         "repo": "elyosh/OpenXWA",
         "builds": [
@@ -309,6 +394,15 @@
         "repo": "ReflectionHLE/ReflectionHLE",
         "builds": [
             { "buildType": 1, "assetGlob": "reflectionhle-macos-universal2-*.tar.xz" }
+        ]
+    },
+    {
+        "sourcePortStub": "revengere",
+        "repo": "telltaleatheist/revenge-re",
+        "tagRegex": "^chr-v\\d",
+        "versionRegex": "^chr-v(.*)$",
+        "builds": [
+            { "buildType": 1, "assetGlob": "CHR-Rebuild-*-mac.dmg" }
         ]
     },
     {
