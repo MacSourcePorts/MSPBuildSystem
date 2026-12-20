@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "PanzerChasm-*.dmg",
+        "sourcePortStub": "panzerchasm",
+        "buildType": 1
+    }
+]

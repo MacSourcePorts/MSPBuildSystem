@@ -1,0 +1,483 @@
+diff --git a/shaders/sky_v.glsl b/shaders/sky_v.glsl
+index 20bf3a4..b6321b8 100644
+--- a/shaders/sky_v.glsl
++++ b/shaders/sky_v.glsl
+@@ -8,4 +8,8 @@ void main()
+ {
+ 	f_pos= pos;
+ 	gl_Position= view_matrix * vec4( pos, 1.0 );
++
++	// Put the sky just before the far plane. With its real depth, the Apple software
++	// renderer loses triangles, that cross the near plane (black holes in the sky).
++	gl_Position.z= gl_Position.w * 0.99999;
+ }
+diff --git a/src/host.cpp b/src/host.cpp
+index 15e3f41..da8bcc4 100644
+--- a/src/host.cpp
++++ b/src/host.cpp
+@@ -102,7 +102,18 @@ Host::Host( const int argc, const char* const* const argv )
+ 		if( addon_path != nullptr )
+ 		{
+ 			base_window_title_+= " - ";
++#ifdef __APPLE__
++			// Only the name of the folder, it may be several levels deep.
++			std::string addon_name= addon_path;
++			while( !addon_name.empty() && addon_name.back() == '/' )
++				addon_name.pop_back();
++			base_window_title_+= addon_name.substr( addon_name.rfind( '/' ) + 1u );
++
++			// Saves do not record whether they belong to the add-on. Keep them apart.
++			SetSlotSavesDir( "saves_addon" );
++#else
+ 			base_window_title_+= addon_path;
++#endif
+ 
+ 			Log::Info( "Trying to load addon \"", addon_path, "\"" );
+ 		}
+@@ -526,7 +537,16 @@ void Host::DoVidRestart()
+ 	{
+ 		r_OGLStateManager::ResetState();
+ 
++#ifdef __APPLE__
++		// Contents/Resources in an app bundle, else the folder of the executable.
++		if( char* const base_path= SDL_GetBasePath() )
++		{
++			rSetShadersDir( std::string( base_path ) + "shaders" );
++			SDL_free( base_path );
++		}
++#else
+ 		rSetShadersDir( "shaders" );
++#endif
+ 		{
+ 			const auto shaders_log_callback=
+ 			[]( const char* const log_data )
+diff --git a/src/log.cpp b/src/log.cpp
+index 1c5aa4b..0538638 100644
+--- a/src/log.cpp
++++ b/src/log.cpp
+@@ -6,7 +6,16 @@ namespace PanzerChasm
+ {
+ 
+ Log::LogCallback Log::log_callback_;
++#ifdef __APPLE__
++std::ofstream Log::log_file_;
++
++void Log::OpenLogFile()
++{
++	log_file_.open( "panzer_chasm.log" );
++}
++#else
+ std::ofstream Log::log_file_{ "panzer_chasm.log" };
++#endif
+ 
+ void Log::SetLogCallback( LogCallback callback )
+ {
+diff --git a/src/log.hpp b/src/log.hpp
+index cf240a3..5c8c92f 100644
+--- a/src/log.hpp
++++ b/src/log.hpp
+@@ -26,6 +26,11 @@ public:
+ 
+ 	static void SetLogCallback( LogCallback callback );
+ 
++#ifdef __APPLE__
++	// The working directory is only known after startup, so the log is opened by hand.
++	static void OpenLogFile();
++#endif
++
+ 	template<class...Args>
+ 	static void User(const Args&... args );
+ 
+diff --git a/src/macos_setup.cpp b/src/macos_setup.cpp
+new file mode 100644
+index 0000000..7818076
+--- /dev/null
++++ b/src/macos_setup.cpp
+@@ -0,0 +1,168 @@
++#ifdef __APPLE__
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <string>
++
++#include <dirent.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <SDL.h>
++
++#include "log.hpp"
++
++#include "macos_setup.hpp"
++
++namespace PanzerChasm
++{
++
++static bool IsDirectory( const std::string& path )
++{
++	struct stat st;
++	return ::stat( path.c_str(), &st ) == 0 && S_ISDIR( st.st_mode );
++}
++
++// The 2022 remaster has a CSM.BIN too, but in a different format. Look for the original one.
++static bool IsOriginalArchive( const std::string& path )
++{
++	std::FILE* const file= std::fopen( path.c_str(), "rb" );
++	if( file == nullptr )
++		return false;
++
++	char id[4]= { 0 };
++	const bool ok= std::fread( id, 1u, sizeof(id), file ) == sizeof(id) && std::memcmp( id, "CSid", sizeof(id) ) == 0;
++	std::fclose( file );
++	return ok;
++}
++
++static std::vector<std::string> ListDirectory( const std::string& dir )
++{
++	std::vector<std::string> result;
++	if( DIR* const d= ::opendir( dir.c_str() ) )
++	{
++		while( const dirent* const entry= ::readdir( d ) )
++			if( entry->d_name[0] != '.' )
++				result.push_back( entry->d_name );
++		::closedir( d );
++	}
++	std::sort( result.begin(), result.end() );
++	return result;
++}
++
++// Searches "dir" and the folders in it. Returns folder of the archive, with '/' at end.
++static bool FindArchive( const std::string& dir, const unsigned int depth, std::string& out_dir, std::string& out_file, bool& out_other_version_found )
++{
++	const std::vector<std::string> names= ListDirectory( dir.empty() ? "." : dir );
++
++	for( const std::string& name : names )
++	{
++		if( ::strcasecmp( name.c_str(), "CSM.BIN" ) != 0 )
++			continue;
++		if( IsOriginalArchive( dir + name ) )
++		{
++			out_dir= dir;
++			out_file= dir + name;
++			return true;
++		}
++		out_other_version_found= true;
++	}
++
++	if( depth > 0u )
++		for( const std::string& name : names )
++			if( IsDirectory( dir + name ) &&
++				FindArchive( dir + name + "/", depth - 1u, out_dir, out_file, out_other_version_found ) )
++				return true;
++
++	return false;
++}
++
++static bool HasParam( const std::vector<const char*>& args, const char* const param )
++{
++	for( const char* const arg : args )
++		if( std::strcmp( arg, param ) == 0 )
++			return true;
++	return false;
++}
++
++bool MacSetup( std::vector<const char*>& args )
++{
++	// Must outlive the "args".
++	static std::string archive_file, addon_dir;
++
++	std::string data_dir;
++	if( char* const pref_path= SDL_GetPrefPath( "", "ChasmTheRift" ) ) // Creates it.
++	{
++		data_dir= pref_path;
++		SDL_free( pref_path );
++	}
++	if( data_dir.empty() || ::chdir( data_dir.c_str() ) != 0 )
++		Log::FatalError( "Can not open the folder \"", data_dir, "\"" );
++
++	Log::OpenLogFile();
++
++	if( HasParam( args, "--csm" ) )
++		return true;
++
++	// The GOG version has it in "Chasm The Rift Original/GAME/CHASM".
++	std::string archive_dir;
++	bool other_version_found= false;
++	if( !FindArchive( "", 4u, archive_dir, archive_file, other_version_found ) )
++	{
++		std::string message=
++			"PanzerChasm needs the file CSM.BIN from the original DOS version of Chasm: The Rift.\n\n";
++		if( other_version_found )
++			message+= "The CSM.BIN that was found is from the remastered version, which PanzerChasm can't use.\n\n";
++		message+=
++			"Copy the files of the game into this folder, then open PanzerChasm again:\n" + data_dir + "\n\n"
++			"In the GOG.com version, the original game is in the folder \"Chasm The Rift Original\".";
++
++		Log::Warning( message );
++		SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Chasm: The Rift files not found", message.c_str(), nullptr );
++		return false;
++	}
++
++	// The add-on is a folder with loose files next to the archive. Ask only on a plain start.
++	if( args.empty() )
++	{
++		for( const std::string& name : ListDirectory( archive_dir.empty() ? "." : archive_dir ) )
++			if( ::strcasecmp( name.c_str(), "ADDON1" ) == 0 && IsDirectory( archive_dir + name ) )
++				addon_dir= archive_dir + name;
++
++		if( !addon_dir.empty() )
++		{
++			enum { ButtonQuit, ButtonAddon, ButtonGame };
++			const SDL_MessageBoxButtonData buttons[]=
++			{
++				{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, ButtonGame, "Chasm: The Rift" },
++				{ 0, ButtonAddon, "Add-On Levels" },
++				{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, ButtonQuit, "Quit" },
++			};
++			SDL_MessageBoxData data{};
++			data.flags= SDL_MESSAGEBOX_INFORMATION;
++			data.title= "PanzerChasm";
++			data.message= "Which game do you want to play?";
++			data.numbuttons= 3;
++			data.buttons= buttons;
++
++			int button= ButtonGame;
++			if( SDL_ShowMessageBox( &data, &button ) == 0 && button == ButtonQuit )
++				return false;
++			if( button == ButtonAddon )
++			{
++				args.push_back( "--addon" );
++				args.push_back( addon_dir.c_str() );
++			}
++		}
++	}
++
++	args.push_back( "--csm" );
++	args.push_back( archive_file.c_str() );
++	return true;
++}
++
++} // namespace PanzerChasm
++
++#endif // __APPLE__
+diff --git a/src/macos_setup.hpp b/src/macos_setup.hpp
+new file mode 100644
+index 0000000..1f8a30a
+--- /dev/null
++++ b/src/macos_setup.hpp
+@@ -0,0 +1,12 @@
++#pragma once
++#include <vector>
++
++namespace PanzerChasm
++{
++
++// Makes ~/Library/Application Support/ChasmTheRift the working directory (settings, saves
++// and the log go there), finds CSM.BIN in it and adds the "csm" and "addon" parameters.
++// Returns false, if the game should not start.
++bool MacSetup( std::vector<const char*>& args );
++
++} // namespace PanzerChasm
+diff --git a/src/main.cpp b/src/main.cpp
+index 60023bc..d41ca65 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2,10 +2,14 @@
+ 
+ #include <memory>
+ #include <iostream>
++#include <vector>
+ 
+ #include <SDL.h>
+ 
+ #include "host.hpp"
++#ifdef __APPLE__
++#include "macos_setup.hpp"
++#endif
+ using namespace PanzerChasm;
+ 
+ extern "C" int main( int argc, char *argv[] )
+@@ -14,8 +18,20 @@ extern "C" int main( int argc, char *argv[] )
+ 	argc--;
+ 	argv++;
+ 
++#ifdef __APPLE__
++	// Finds the game files, may add parameters for them.
++	std::vector<const char*> args( argv, argv + argc );
++	if( !MacSetup( args ) )
++		return 0;
++	argc= static_cast<int>( args.size() );
++	args.push_back( nullptr );
++	const char* const* const host_argv= args.data();
++#else
++	const char* const* const host_argv= argv;
++#endif
++
+ 	// "Host" may be hard object. Create it on the heap.
+-	std::unique_ptr<Host> host( new Host( argc, argv ) );
++	std::unique_ptr<Host> host( new Host( argc, host_argv ) );
+ 
+ 	while( host->Loop() )
+ 	{
+diff --git a/src/save_load.cpp b/src/save_load.cpp
+index 40bb241..2e3471e 100644
+--- a/src/save_load.cpp
++++ b/src/save_load.cpp
+@@ -16,11 +16,12 @@ using namespace ChasmReverse;
+ 
+ #include "save_load.hpp"
+ 
+-#define SAVES_DIR "saves"
+ 
+ namespace PanzerChasm
+ {
+ 
++static const char* g_saves_dir= "saves";
++
+ const char SaveHeader::c_expected_id[8]= "PanChSv"; // PanzerChasmSave
+ 
+ static unsigned int g_crc_table[256u];
+@@ -184,15 +185,20 @@ void GetSaveFileNameForSlot(
+ 	char* const out_file_name,
+ 	const unsigned int out_file_name_max_length )
+ {
+-	std::snprintf( out_file_name, out_file_name_max_length, SAVES_DIR"/save_%02d.pcs", slot_number );
++	std::snprintf( out_file_name, out_file_name_max_length, "%s/save_%02d.pcs", g_saves_dir, slot_number );
++}
++
++void SetSlotSavesDir( const char* const dir )
++{
++	g_saves_dir= dir;
+ }
+ 
+ void CreateSlotSavesDir()
+ {
+ #ifdef _WIN32
+-	_mkdir( SAVES_DIR );
++	_mkdir( g_saves_dir );
+ #else
+-	mkdir( SAVES_DIR, 0777 );
++	mkdir( g_saves_dir, 0777 );
+ #endif
+ }
+ 
+diff --git a/src/save_load.hpp b/src/save_load.hpp
+index c964000..0c57e63 100644
+--- a/src/save_load.hpp
++++ b/src/save_load.hpp
+@@ -45,6 +45,9 @@ void GetSaveFileNameForSlot(
+ 	char* out_file_name,
+ 	unsigned int out_file_name_max_length );
+ 
++// Use this directory for slot saves (default is "saves"). Call before CreateSlotSavesDir.
++void SetSlotSavesDir( const char* dir );
++
+ void CreateSlotSavesDir();
+ 
+ } // namespace PanzerChasm
+diff --git a/src/system_window.cpp b/src/system_window.cpp
+index f53c688..f180b80 100644
+--- a/src/system_window.cpp
++++ b/src/system_window.cpp
+@@ -141,8 +141,8 @@ void SystemWindow::CopyAndScaleViewportToSystemViewport( const ScaleGetter& scal
+ 		unsigned int pixels_left= dst_width - viewport_size_.Width() * scale;
+ 		if( pixels_left > 0u )
+ 		{
+-			unsigned int x= viewport_size_.Width();
+-			const uint32_t color= src[x];
++			const unsigned int x= viewport_size_.Width();
++			const uint32_t color= src[ x - 1u ]; // Repeat last pixel.
+ 
+ 			for( unsigned int dy= 0u; dy < scale; dy++ )
+ 			for( unsigned int dx= 0u; dx < pixels_left; dx++ )
+@@ -153,7 +153,7 @@ void SystemWindow::CopyAndScaleViewportToSystemViewport( const ScaleGetter& scal
+ 	unsigned int rows_left= surface_->h - viewport_size_.Height() * scale;
+ 	if( rows_left > 0u )
+ 	{
+-		uint32_t* const dst= reinterpret_cast<uint32_t*>( static_cast<unsigned char*>(surface_->pixels) + dst_width * viewport_size_.Height() * scale );
++		uint32_t* const dst= static_cast<uint32_t*>(surface_->pixels) + dst_width * viewport_size_.Height() * scale;
+ 
+ 		for( unsigned int y= 0u; y < rows_left; y++ )
+ 			std::memcpy(
+@@ -171,6 +171,10 @@ SystemWindow::SystemWindow( Settings& settings )
+ 
+ 	GetVideoModes();
+ 
++	#ifdef __APPLE__
++	SetDefaultSettings();
++	#endif
++
+ 	const bool is_opengl= ! settings.GetOrSetBool( SettingsKeys::software_rendering, true );
+ 
+ 	int width= 0, height= 0, scale= 1;
+@@ -724,6 +728,40 @@ void SystemWindow::CaptureMouse( const bool need_capture )
+ 	}
+ }
+ 
++#ifdef __APPLE__
++void SystemWindow::SetDefaultSettings()
++{
++	// The regular defaults are a 640x480 window, tiny on current displays, and the
++	// biggest fullscreen mode, too many pixels for the software renderer on a Retina
++	// display. Only settings that do not exist yet are changed.
++	if( !settings_.IsValue( SettingsKeys::window_width ) && !settings_.IsValue( SettingsKeys::window_height ) )
++	{
++		SDL_Rect usable;
++		if( SDL_GetDisplayUsableBounds( 0, &usable ) == 0 && usable.w >= 1280 && usable.h >= 960 + 32 )
++		{
++			settings_.SetSetting( SettingsKeys::window_width , 1280 );
++			settings_.SetSetting( SettingsKeys::window_height,  960 );
++			if( !settings_.IsValue( SettingsKeys::software_scale ) )
++				settings_.SetSetting( SettingsKeys::software_scale, 2 );
++		}
++		else
++		{
++			settings_.SetSetting( SettingsKeys::window_width , 800 );
++			settings_.SetSetting( SettingsKeys::window_height, 600 );
++		}
++	}
++
++	SDL_DisplayMode mode;
++	if( !settings_.IsValue( SettingsKeys::fullscreen_width ) && !settings_.IsValue( SettingsKeys::fullscreen_height ) &&
++		SDL_GetDesktopDisplayMode( 0, &mode ) == 0 )
++	{
++		settings_.SetSetting( SettingsKeys::fullscreen_width , mode.w );
++		settings_.SetSetting( SettingsKeys::fullscreen_height, mode.h );
++		settings_.SetSetting( SettingsKeys::fullscreen_frequency, mode.refresh_rate );
++	}
++}
++#endif
++
+ void SystemWindow::GetVideoModes()
+ {
+ 	const int display_count= SDL_GetNumVideoDisplays();
+diff --git a/src/system_window.hpp b/src/system_window.hpp
+index 6678f8d..5504d20 100644
+--- a/src/system_window.hpp
++++ b/src/system_window.hpp
+@@ -54,6 +54,9 @@ private:
+ 
+ private:
+ 	void GetVideoModes();
++#ifdef __APPLE__
++	void SetDefaultSettings();
++#endif
+ 	void UpdateBrightness();
+ 
+ 	template<class ScaleGetter>
+diff --git a/src/vfs.cpp b/src/vfs.cpp
+index 3f55f9f..a837200 100644
+--- a/src/vfs.cpp
++++ b/src/vfs.cpp
+@@ -26,7 +26,8 @@ struct FileInfoPacked
+ static bool StringEquals( const char* const s0, const char* const s1, const unsigned int max_length )
+ {
+ 	unsigned int i= 0;
+-	while( s0[i] != '\0' && s1[i] != '\0' && i < max_length )
++	// Check the length first: names of the full length have no terminating null.
++	while( i < max_length && s0[i] != '\0' && s1[i] != '\0' )
+ 	{
+ 		if( std::tolower( s0[i] ) != std::tolower( s1[i] ) )
+ 			return false;
