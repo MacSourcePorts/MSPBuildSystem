@@ -150,6 +150,8 @@ def create_or_update_release(repo: str, tag: str, title: str, notes: str,
 
 
 def download_url(repo: str, tag: str, filename: str) -> str:
+    # GitHub replaces spaces in asset names with periods on upload
+    filename = filename.replace(" ", ".")
     return f"https://github.com/{repo}/releases/download/{tag}/{filename}"
 
 
