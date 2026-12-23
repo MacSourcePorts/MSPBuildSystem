@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Lilium Salvation-*.dmg",
+        "sourcePortStub": "liliumsalvation",
+        "buildType": 1
+    }
+]

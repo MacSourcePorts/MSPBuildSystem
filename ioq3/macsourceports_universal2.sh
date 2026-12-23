@@ -42,10 +42,13 @@ gsed -i 's|quake3_flat|ioquake3|' "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}
 # ioq3's CMake sets these to e.g. 1.36_g52088b9e; use ours so dated builds show the date
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" -c "Set :CFBundleVersion ${APP_VERSION}" "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 
-export ENTITLEMENTS_FILE="misc/xcode/ioquake3/ioquake3.entitlements"
+# On Intel the engine compiles QVMs (mods, pure servers) to machine code, and
+# the hardened runtime kills it for running that without
+# allow-unsigned-executable-memory.
+export ENTITLEMENTS_FILE="cmake/entitlements.plist"
 
 # sign and notarize
-"../MSPBuildSystem/common/sign_and_notarize.sh" "$1"
+"../MSPBuildSystem/common/sign_and_notarize.sh" "$1" "entitlements"
 
 # create dmg
 "../MSPBuildSystem/common/package_dmg.sh"

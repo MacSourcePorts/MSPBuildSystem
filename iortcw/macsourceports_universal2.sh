@@ -67,10 +67,12 @@ cp "../MSPBuildSystem/iortcw/iortcwsp.icns" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED
 gsed -i 's|org.iortcw.iowolfsp|com.macsourceports.iowolfsp|' "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 gsed -i 's|<string>iortcw</string>|<string>iortcwsp</string>|' "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 
-export ENTITLEMENTS_FILE="SP/misc/xcode/iortcw/iortcw.entitlements"
+# On Intel the engine compiles QVMs to machine code, and the hardened runtime
+# kills it for running that without allow-unsigned-executable-memory.
+export ENTITLEMENTS_FILE="../MSPBuildSystem/iortcw/iortcw.entitlements"
 
 # sign and notarize
-"../MSPBuildSystem/common/sign_and_notarize.sh" "$1"
+"../MSPBuildSystem/common/sign_and_notarize.sh" "$1" "entitlements"
 
 # create dmg
 "../MSPBuildSystem/common/package_dmg.sh" "skipcleanup"
@@ -104,10 +106,10 @@ cp "../MSPBuildSystem/iortcw/iortcwmp.icns" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED
 gsed -i 's|org.iortcw.iowolfmp|com.macsourceports.iowolfmp|' "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 gsed -i 's|<string>iortcw</string>|<string>iortcwmp</string>|' "${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Info.plist"
 
-export ENTITLEMENTS_FILE="MP/misc/xcode/iortcw/iortcw.entitlements"
+export ENTITLEMENTS_FILE="../MSPBuildSystem/iortcw/iortcw.entitlements"
 
 # sign and notarize
-"../MSPBuildSystem/common/sign_and_notarize.sh" "$1"
+"../MSPBuildSystem/common/sign_and_notarize.sh" "$1" "entitlements"
 
 # create dmg
 "../MSPBuildSystem/common/package_dmg.sh" "skipdelete"

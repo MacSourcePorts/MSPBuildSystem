@@ -76,10 +76,12 @@ cp -a "${X86_64_BUILD_FOLDER}/out/Release/base/." "${BUILT_PRODUCTS_DIR}/${EXECU
 cp ${X86_64_BUILD_FOLDER}/out/Release/jk2mvmenu_x86_64.dylib ${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}
 cp ${ARM64_BUILD_FOLDER}/out/Release/jk2mvmenu_arm64.dylib ${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}
 
-export ENTITLEMENTS_FILE="build/jk2mv.entitlements"
+# On Intel the engine compiles QVMs to machine code, and the hardened runtime
+# kills it for running that without allow-unsigned-executable-memory.
+export ENTITLEMENTS_FILE="../MSPBuildSystem/jk2mv/jk2mv.entitlements"
 
 # sign and notarize
-"../MSPBuildSystem/common/sign_and_notarize.sh" "$1"
+"../MSPBuildSystem/common/sign_and_notarize.sh" "$1" "entitlements"
 
 # create dmg
 "../MSPBuildSystem/common/package_dmg.sh"

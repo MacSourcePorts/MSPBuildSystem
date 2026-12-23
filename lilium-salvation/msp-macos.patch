@@ -1,0 +1,36 @@
+diff --git a/code/qcommon/files.c b/code/qcommon/files.c
+index 0ddff768..c714c471 100644
+--- a/code/qcommon/files.c
++++ b/code/qcommon/files.c
+@@ -4131,6 +4131,18 @@ void FS_InitFilesystem( void ) {
+ 	// busted and error out now, rather than getting an unreadable
+ 	// graphics screen when the font fails to load
+ 	if ( FS_ReadFile( "default.cfg", NULL ) <= 0 ) {
++#ifdef __APPLE__
++		// make the folder for the game's files, and tell the player about it
++		char	*path = FS_BuildOSPath( fs_homepath->string, com_basegame->string, "default.cfg" );
++
++		FS_CreatePath( path );
++		Com_Error( ERR_FATAL, "The Dark Salvation game files are missing.\n\n"
++			"Copy the .ds1 files from the \"%s\" folder of the Windows version to:\n\n"
++			"%s%c%s\n\n"
++			"Dark Salvation is available from:\n\n"
++			"https://mangledeyestudios.itch.io/dark-salvation",
++			com_basegame->string, fs_homepath->string, PATH_SEP, com_basegame->string );
++#endif
+ 		Com_Error( ERR_FATAL, "Couldn't load default.cfg" );
+ 	}
+ 
+diff --git a/code/renderergl1/tr_init.c b/code/renderergl1/tr_init.c
+index c23f1090..37bbfff8 100644
+--- a/code/renderergl1/tr_init.c
++++ b/code/renderergl1/tr_init.c
+@@ -1040,7 +1040,7 @@ void R_Register( void )
+ 	ri.Cvar_CheckRange( r_ext_multisample, 0, 4, qtrue );
+ 	r_overBrightBits = ri.Cvar_Get ("r_overBrightBits", "1", CVAR_ARCHIVE | CVAR_LATCH );
+ 	r_ignorehwgamma = ri.Cvar_Get( "r_ignorehwgamma", "0", CVAR_ARCHIVE | CVAR_LATCH);
+-	r_mode = ri.Cvar_Get( "r_mode", "3", CVAR_ARCHIVE | CVAR_LATCH );
++	r_mode = ri.Cvar_Get( "r_mode", "-2", CVAR_ARCHIVE | CVAR_LATCH );
+ 	r_fullscreen = ri.Cvar_Get( "r_fullscreen", "1", CVAR_ARCHIVE );
+ 	r_noborder = ri.Cvar_Get("r_noborder", "0", CVAR_ARCHIVE | CVAR_LATCH);
+ 	r_customwidth = ri.Cvar_Get( "r_customwidth", "1600", CVAR_ARCHIVE | CVAR_LATCH );
