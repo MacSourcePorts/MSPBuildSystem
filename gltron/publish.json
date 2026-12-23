@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "GLtron-*.dmg",
+        "sourcePortStub": "gltron",
+        "buildType": 1
+    }
+]

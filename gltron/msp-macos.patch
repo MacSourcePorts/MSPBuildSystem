@@ -1,0 +1,642 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..a4b98a8
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,203 @@
++# MacSourcePorts: builds the Mac app's executable without the Xcode project,
++# which has the author's own paths in it. The file list is the project's GLtron
++# target, with SDL_sound and libpng built from the copies in this repository.
++# Textures are loaded with libpng, as on Windows and Linux.
++cmake_minimum_required(VERSION 3.10)
++project(gltron C CXX OBJC)
++
++find_package(SDL2 REQUIRED)
++
++# the system's zlib, not one in /usr/local
++execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE)
++
++add_executable(gltron
++    GLtron/audio/sound.c
++    GLtron/audio/sound_glue.cpp
++    GLtron/base/util.c
++    GLtron/configuration/settings.c
++    GLtron/filesystem/dirsetup.c
++    GLtron/filesystem/path.c
++    GLtron/game/32bit_warning.c
++    GLtron/game/camera.c
++    GLtron/game/computer.c
++    GLtron/game/computer_utilities.c
++    GLtron/game/credits.c
++    GLtron/game/engine.c
++    GLtron/game/event.c
++    GLtron/game/game.c
++    GLtron/game/globals.c
++    GLtron/game/gui.c
++    GLtron/game/init.c
++    GLtron/game/level.c
++    GLtron/game/pause.c
++    GLtron/game/resource.c
++    GLtron/game/scripting_interface.c
++    GLtron/game/switchCallbacks.c
++    GLtron/game/timedemo.c
++    GLtron/gltron.c
++    GLtron/input/input.c
++    GLtron/nebu/audio/audio_system.c
++    GLtron/nebu/audio/music_rwop.c
++    GLtron/nebu/audio/SoundSystem.cpp
++    GLtron/nebu/audio/Source.cpp
++    GLtron/nebu/audio/Source3D.cpp
++    GLtron/nebu/audio/SourceCopy.cpp
++    GLtron/nebu/audio/SourceEngine.cpp
++    GLtron/nebu/audio/SourceMusic.cpp
++    GLtron/nebu/audio/SourceSample.cpp
++    GLtron/nebu/base/debug_memory.c
++    GLtron/nebu/base/matrix.c
++    GLtron/nebu/base/nebu_log.m
++    GLtron/nebu/base/quat.c
++    GLtron/nebu/base/random.c
++    GLtron/nebu/base/resource.c
++    GLtron/nebu/base/spline.c
++    GLtron/nebu/base/surface.c
++    GLtron/nebu/base/system.c
++    GLtron/nebu/base/util.c
++    GLtron/nebu/base/vector.c
++    GLtron/nebu/filesystem/directory.c
++    GLtron/nebu/filesystem/file_io.c
++    GLtron/nebu/filesystem/filesystem.c
++    GLtron/nebu/filesystem/findpath.m
++    GLtron/nebu/input/input_system.c
++    GLtron/nebu/scripting/scripting.c
++    GLtron/nebu/video/2d.c
++    GLtron/nebu/video/camera.c
++    GLtron/nebu/video/console.c
++    GLtron/nebu/video/font.c
++    GLtron/nebu/video/geometry.c
++    GLtron/nebu/video/mesh.c
++    GLtron/nebu/video/mesh_3ds.c
++    GLtron/nebu/video/mesh_shadow.c
++    GLtron/nebu/video/pixels.c
++    GLtron/nebu/video/scene.c
++    GLtron/nebu/video/texture2d.c
++    GLtron/nebu/video/video_system.c
++    GLtron/nebu/video/video_utility.c
++    GLtron/video/artpack.c
++    GLtron/video/explosion.c
++    GLtron/video/fonts.c
++    GLtron/video/gamegraphics.c
++    GLtron/video/graphics_fx.c
++    GLtron/video/graphics_hud.c
++    GLtron/video/graphics_lights.c
++    GLtron/video/graphics_utility.c
++    GLtron/video/graphics_world.c
++    GLtron/video/level.c
++    GLtron/video/material.c
++    GLtron/video/model.c
++    GLtron/video/recognizer.c
++    GLtron/video/screenshot.c
++    GLtron/video/skybox.c
++    GLtron/video/texture.c
++    GLtron/video/trail.c
++    GLtron/video/trail_geometry.c
++    GLtron/video/trail_render.c
++    GLtron/video/video.c
++    GLtron/video/visuals_2d.c
++    GLtron/nebu/video/png_texture.c
++
++    # libraries
++    GLtron/lib3ds/atmosphere.c
++    GLtron/lib3ds/background.c
++    GLtron/lib3ds/camera.c
++    GLtron/lib3ds/chunk.c
++    GLtron/lib3ds/ease.c
++    GLtron/lib3ds/file.c
++    GLtron/lib3ds/float.c
++    GLtron/lib3ds/io.c
++    GLtron/lib3ds/light.c
++    GLtron/lib3ds/material.c
++    GLtron/lib3ds/matrix.c
++    GLtron/lib3ds/mesh.c
++    GLtron/lib3ds/node.c
++    GLtron/lib3ds/quat.c
++    GLtron/lib3ds/shadow.c
++    GLtron/lib3ds/tcb.c
++    GLtron/lib3ds/tracks.c
++    GLtron/lib3ds/vector.c
++    GLtron/lib3ds/viewport.c
++    GLtron/lua5/lapi.c
++    GLtron/lua5/lcode.c
++    GLtron/lua5/ldebug.c
++    GLtron/lua5/ldo.c
++    GLtron/lua5/ldump.c
++    GLtron/lua5/lfunc.c
++    GLtron/lua5/lgc.c
++    GLtron/lua5/lib/lauxlib.c
++    GLtron/lua5/lib/lbaselib.c
++    GLtron/lua5/lib/ldblib.c
++    GLtron/lua5/lib/liolib.c
++    GLtron/lua5/lib/lmathlib.c
++    GLtron/lua5/lib/loadlib.c
++    GLtron/lua5/lib/lstrlib.c
++    GLtron/lua5/lib/ltablib.c
++    GLtron/lua5/llex.c
++    GLtron/lua5/lmem.c
++    GLtron/lua5/lobject.c
++    GLtron/lua5/lopcodes.c
++    GLtron/lua5/lparser.c
++    GLtron/lua5/lstate.c
++    GLtron/lua5/lstring.c
++    GLtron/lua5/ltable.c
++    GLtron/lua5/ltests.c
++    GLtron/lua5/ltm.c
++    GLtron/lua5/lundump.c
++    GLtron/lua5/lvm.c
++    GLtron/lua5/lzio.c
++    GLtron/libpng/png.c
++    GLtron/libpng/pngerror.c
++    GLtron/libpng/pngget.c
++    GLtron/libpng/pngmem.c
++    GLtron/libpng/pngpread.c
++    GLtron/libpng/pngread.c
++    GLtron/libpng/pngrio.c
++    GLtron/libpng/pngrtran.c
++    GLtron/libpng/pngrutil.c
++    GLtron/libpng/pngset.c
++    GLtron/libpng/pngtrans.c
++    GLtron/libpng/pngwio.c
++    GLtron/libpng/pngwrite.c
++    GLtron/libpng/pngwtran.c
++    GLtron/libpng/pngwutil.c
++    SDL_sound/SDL_sound.c
++    SDL_sound/audio_convert.c
++    SDL_sound/decoders/coreaudio.c
++    SDL_sound/decoders/wav.c
++)
++
++target_include_directories(gltron PRIVATE
++    GLtron
++    GLtron/include
++    GLtron/nebu/include
++    GLtron/lua5
++    GLtron/lua5/include
++    GLtron/libpng
++    SDL_sound
++)
++
++target_compile_definitions(gltron PRIVATE
++    SDL2
++    LOCAL_DATA
++    GL_SILENCE_DEPRECATION
++    PATH_SEPARATOR='/'
++    RC_NAME="gltronrc"
++    PREF_DIR="~/Library/Application Support/GLtron"
++    SNAP_DIR="~/Library/Application Support/GLtron"
++    SOUND_SUPPORTS_WAV
++    SOUND_SUPPORTS_COREAUDIO
++    # the processor-specific parts of libpng aren't in this copy
++    PNG_ARM_NEON_OPT=0
++    PNG_INTEL_SSE_OPT=0
++)
++target_compile_options(gltron PRIVATE -Wno-deprecated-declarations)
++
++target_link_libraries(gltron PRIVATE
++    SDL2::SDL2
++    "${MACOS_SDK}/usr/lib/libz.tbd"
++    "-framework Cocoa"
++    "-framework OpenGL"
++    "-framework AudioToolbox"
++    "-framework CoreAudio"
++)
+diff --git a/GLtron/audio/sound_glue.cpp b/GLtron/audio/sound_glue.cpp
+index cf4c9ae..a364749 100644
+--- a/GLtron/audio/sound_glue.cpp
++++ b/GLtron/audio/sound_glue.cpp
+@@ -210,9 +210,8 @@ extern "C" {
+     spec->userdata = sound;
+     spec->callback = sound->GetCallback();
+ 
+-	SDL_AudioSpec obtained;
+-
+-    if(SDL_OpenAudio( spec, &obtained ) != 0) {
++	// no "obtained" spec, so SDL converts to the format the mixer needs
++    if(SDL_OpenAudio( spec, NULL ) != 0) {
+       nebu_Log("[error] %s\n", SDL_GetError());
+       sound->SetStatus(Sound::eUninitialized);
+     } else {
+diff --git a/GLtron/game/scripting_interface.c b/GLtron/game/scripting_interface.c
+index 536dea2..2e68a97 100644
+--- a/GLtron/game/scripting_interface.c
++++ b/GLtron/game/scripting_interface.c
+@@ -40,6 +40,14 @@ int c_drawHUDSurface(lua_State* l);
+ int c_drawHUDMask(lua_State* l);
+ 
+ int c_quitGame(lua_State *L) {
++    // the credits can be quit too, and save.lua only works once
++    static int saved = 0;
++    if(saved) {
++        nebu_System_ExitLoop(eSRC_Credits);
++        return 0;
++    }
++    saved = 1;
++
+     // TODO: remove camera save hack
+     camera_ResetAll();
+     
+@@ -71,10 +79,10 @@ int c_resetCamera(lua_State *L) {
+ 
+ int c_video_restart(lua_State *L) {
+ 	game_Callbacks_ExitCurrent();
+-	initGameScreen();
+ 	
+ 	shutdownDisplay();
+ 	setupDisplay();
++	initGameScreen(); // needs the new window's size
+ 	if(game)
+ 		changeDisplay(-1);
+ 	game_Callbacks_InitCurrent();
+diff --git a/GLtron/libpng/pngpriv.h b/GLtron/libpng/pngpriv.h
+index 330cc99..6ebd877 100644
+--- a/GLtron/libpng/pngpriv.h
++++ b/GLtron/libpng/pngpriv.h
+@@ -419,7 +419,7 @@
+ #  include <float.h>
+ 
+ #  if (defined(__MWERKS__) && defined(macintosh)) || defined(applec) || \
+-    defined(THINK_C) || defined(__SC__) || defined(TARGET_OS_MAC)
++    defined(THINK_C) || defined(__SC__) || (defined(TARGET_OS_MAC) && !defined(__APPLE__))
+      /* We need to check that <math.h> hasn't already been included earlier
+       * as it seems it doesn't agree with <fp.h>, yet we should really use
+       * <fp.h> if possible.
+diff --git a/GLtron/nebu/audio/SoundSystem.cpp b/GLtron/nebu/audio/SoundSystem.cpp
+index e1f4070..ff80993 100644
+--- a/GLtron/nebu/audio/SoundSystem.cpp
++++ b/GLtron/nebu/audio/SoundSystem.cpp
+@@ -59,12 +59,16 @@ namespace Sound {
+   }
+ 
+   void System::AddSource(Source* source) { 
++	  // the audio thread walks this list
++	  SDL_LockAudio();
+ 	  nebu_List_AddTail(_sources, source);
++	  SDL_UnlockAudio();
+   }
+ 
+   void System::RemoveSource(Source* source)
+   {
+ 	  nebu_List *p, *pPrev = NULL;
++	  SDL_LockAudio();
+ 	  for(p = _sources; p->next != NULL; p = p->next)
+ 	  {
+ 		  if((Source*)p->data == source)
+@@ -72,7 +76,9 @@ namespace Sound {
+ 			  nebu_List_RemoveAt(p, pPrev);
+ 			  break;
+ 		  }
++		  pPrev = p;
+ 	  }
++	  SDL_UnlockAudio();
+   }
+ 
+   void System::Idle(void) {
+@@ -86,6 +92,7 @@ namespace Sound {
+ 			source->Idle();
+ 		}
+ 
++		SDL_LockAudio();
+ 		while(bCheckRemove)
+ 		{
+ 			bCheckRemove = 0;
+@@ -104,6 +111,7 @@ namespace Sound {
+ 				pPrev = p;
+ 			}
+ 		}
++		SDL_UnlockAudio();
+ 	}
+ 
+ 	extern "C" {
+diff --git a/GLtron/nebu/audio/SourceMusic.cpp b/GLtron/nebu/audio/SourceMusic.cpp
+index 34be0c2..53a3f4c 100644
+--- a/GLtron/nebu/audio/SourceMusic.cpp
++++ b/GLtron/nebu/audio/SourceMusic.cpp
+@@ -32,7 +32,7 @@ SourceMusic::~SourceMusic()
+     SDL_LockAudio();
+ #endif
+ 	if(_buffer)
+-		delete _buffer;
++		delete[] _buffer;
+ 	
+ 	if(_sample) {
+ 		Sound_FreeSample( _sample );
+@@ -40,7 +40,7 @@ SourceMusic::~SourceMusic()
+ 	}
+ 
+ 	if(_filename)
+-		delete _filename;
++		delete[] _filename;
+ 
+ #ifndef macintosh		
+ 	SDL_SemPost(_sem);
+diff --git a/GLtron/nebu/audio/SourceSample.cpp b/GLtron/nebu/audio/SourceSample.cpp
+index 8340a80..7376e47 100644
+--- a/GLtron/nebu/audio/SourceSample.cpp
++++ b/GLtron/nebu/audio/SourceSample.cpp
+@@ -19,7 +19,7 @@ namespace Sound {
+   SourceSample::~SourceSample() {
+     // fprintf(stderr, "nebu_SourceSample destructor called\n");
+     if(_buffer)
+-      delete _buffer;
++      delete[] _buffer;
+     // Source::~Source();
+   }
+ 
+diff --git a/GLtron/nebu/base/system.c b/GLtron/nebu/base/system.c
+index 62c6bd6..16aead7 100644
+--- a/GLtron/nebu/base/system.c
++++ b/GLtron/nebu/base/system.c
+@@ -1,6 +1,7 @@
+ #include "base/nebu_system.h"
+ #include "base/nebu_argv.h"
+ #include "base/nebu_assert.h"
++#include "scripting/nebu_scripting.h"
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -186,7 +187,7 @@ int nebu_System_MainLoop() {
+                     nebu_Intern_HandleInput(&event);
+                     break;
+                 case SDL_QUIT:
+-                    nebu_System_Exit(); // shut down
++                    scripting_Run("c_quitGame()"); // saves the settings
+                     nebu_System_ExitLoop(0); // exit mainloop
+                     break;
+ #ifdef __IPHONEOS__
+diff --git a/GLtron/nebu/include/base/nebu_assert.h b/GLtron/nebu/include/base/nebu_assert.h
+index 2535bec..67ce3b2 100644
+--- a/GLtron/nebu/include/base/nebu_assert.h
++++ b/GLtron/nebu/include/base/nebu_assert.h
+@@ -1,7 +1,7 @@
+ #ifndef _NEBU_ASSERT
+ #define _NEBU_ASSERT
+ 
+-#define nebu_assert(x) nebu_assert_int((int)x)
++#define nebu_assert(x) nebu_assert_int((x) ? 1 : 0)
+ 
+ enum {
+ 	NEBU_ASSERT_LIBC = 1,
+diff --git a/GLtron/nebu/include/video/nebu_renderer_gl.h b/GLtron/nebu/include/video/nebu_renderer_gl.h
+index 1f95da9..86fd0c4 100644
+--- a/GLtron/nebu/include/video/nebu_renderer_gl.h
++++ b/GLtron/nebu/include/video/nebu_renderer_gl.h
+@@ -20,9 +20,12 @@
+ #include <GL/glew.h>
+ #endif
+ 
++#ifdef __APPLE__
++#include <OpenGL/gl.h>
++#include <OpenGL/glext.h>
++#include <OpenGL/glu.h>
++#else
+ #include "SDL_opengl.h"
+-#ifndef WIN32
+-#include "OpenGL/glu.h"
+ #endif
+ #endif
+ 
+diff --git a/GLtron/nebu/include/video/nebu_video_system.h b/GLtron/nebu/include/video/nebu_video_system.h
+index b11bf82..db4f17e 100644
+--- a/GLtron/nebu/include/video/nebu_video_system.h
++++ b/GLtron/nebu/include/video/nebu_video_system.h
+@@ -19,6 +19,8 @@ int nebu_Video_Create(char *name); // test ok
+ void nebu_Video_Destroy(int id); // test ok
+ void nebu_Video_GetPointDimension(int *x, int *y);
+ void nebu_Video_GetPixelDimension(int *x, int *y);
++float nebu_Video_GetPixelRatio(void);
++int nebu_Video_HasFocus(void);
+ void nebu_Video_WarpPointer(int x, int y);
+ 
+ void nebu_Video_CheckErrors(const char *where);
+diff --git a/GLtron/nebu/input/input_system.c b/GLtron/nebu/input/input_system.c
+index cf1117f..a9cebb3 100644
+--- a/GLtron/nebu/input/input_system.c
++++ b/GLtron/nebu/input/input_system.c
+@@ -149,7 +149,8 @@ void nebu_Input_Mouse_GetDelta(int *x, int *y)
+ {
+ 	int wx, wy;
+ 
+-	if(mouse_x == -1 || mouse_y == -1)
++	// leave the pointer alone while another app is in front
++	if(mouse_x == -1 || mouse_y == -1 || !nebu_Video_HasFocus())
+ 	{
+ 		// mouse coordinates not yet initialized
+ 		*x = 0;
+@@ -168,6 +169,8 @@ void nebu_Input_Mouse_GetDelta(int *x, int *y)
+ void nebu_Input_Mouse_WarpToOrigin(void)
+ {
+ 	int wx, wy;
++	if(!nebu_Video_HasFocus())
++		return;
+ 	nebu_Video_GetPointDimension(&wx, &wy);
+ 	nebu_Video_WarpPointer(wx / 2, wy / 2);
+ 	// printf("[input] warped to %d,%d\n", wx / 2, wy /2);
+diff --git a/GLtron/nebu/video/video_system.c b/GLtron/nebu/video/video_system.c
+index 4ccaf2d..23a296e 100644
+--- a/GLtron/nebu/video/video_system.c
++++ b/GLtron/nebu/video/video_system.c
+@@ -120,16 +120,16 @@ void createWindow(char *name)
+         nebu_assert(0); exit(1); /* OK: critical, no visual */
+     }
+ #else
+-    pointWidth = width;
+-    pointHeight = height;
+     if( (screen = SDL_CreateWindow( name,
+-                                   SDL_WINDOWPOS_UNDEFINED,
+-                                   SDL_WINDOWPOS_UNDEFINED,
++                                   SDL_WINDOWPOS_CENTERED,
++                                   SDL_WINDOWPOS_CENTERED,
+                                    width, height,
+-                                   ((flags & SYSTEM_FULLSCREEN) ? SDL_WINDOW_FULLSCREEN : 0) | SDL_WINDOW_OPENGL )) == NULL ) {
++                                   ((flags & SYSTEM_FULLSCREEN) ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) | SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI )) == NULL ) {
+         fprintf(stderr, "[system] Couldn't set GL mode: %s\n", SDL_GetError());
+         nebu_assert(0); exit(1); /* OK: critical, no visual */
+     }
++    // fullscreen uses the desktop's size, and the mouse works in points
++    SDL_GetWindowSize(screen, &pointWidth, &pointHeight);
+ #endif
+     // SDL_GLContext glcontext = SDL_GL_CreateContext(screen);
+     SDL_GL_CreateContext(screen);
+@@ -185,6 +185,9 @@ int nebu_Video_Create(char *name) {
+ 
+ 	printOpenGLDebugInfo();
+ 
++	// keeps lines as thick as on other displays
++	glLineWidth(nebu_Video_GetPixelRatio());
++
+ 	glClearColor(0,0,0,0);
+ 	glClear(GL_COLOR_BUFFER_BIT);
+ 	nebu_Video_SwapBuffers();
+@@ -205,6 +208,16 @@ void nebu_Video_Destroy(int id) {
+ 	  nebu_assert(0);
+   video_initialized = 0;
+   window_id = 0;
++  screen = NULL;
++}
++
++// pixels per point: 2 on Retina displays
++float nebu_Video_GetPixelRatio(void) {
++    return pointWidth > 0 ? (float) width / (float) pointWidth : 1.0f;
++}
++
++int nebu_Video_HasFocus(void) {
++    return screen && SDL_GetKeyboardFocus() == screen;
+ }
+ 
+ void nebu_Video_WarpPointer(int x, int y) {
+diff --git a/GLtron/video/gamegraphics.c b/GLtron/video/gamegraphics.c
+index aac2463..cefa92d 100644
+--- a/GLtron/video/gamegraphics.c
++++ b/GLtron/video/gamegraphics.c
+@@ -828,11 +828,18 @@ void drawWorld(Camera *pCamera)
+ 	glEnable(GL_LIGHTING);
+ 	{
+ 		TrailMesh mesh;
+-		mesh.pVertices = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pNormals = (vec3*) malloc(1000 * sizeof(vec3));
+-		mesh.pColors = (unsigned char*) malloc(1000 * 4 * sizeof(float));
+-		mesh.pTexCoords = (vec2*) malloc(1000 * sizeof(vec2));
+-		mesh.pIndices = (unsigned short*) malloc(1000 * 2);
++		// up to 4 vertices and 6 indices per trail segment, plus the bow
++		int nMaxTrails = 0;
++		for(i = 0; i < game->players; i++)
++			if(game->player[i].data.nTrails > nMaxTrails)
++				nMaxTrails = game->player[i].data.nTrails;
++		int nMaxVertices = 4 * nMaxTrails + 64;
++		int nMaxIndices = 6 * nMaxTrails + 128;
++		mesh.pVertices = (vec3*) malloc(nMaxVertices * sizeof(vec3));
++		mesh.pNormals = (vec3*) malloc(nMaxVertices * sizeof(vec3));
++		mesh.pColors = (unsigned char*) malloc(nMaxVertices * 4 * sizeof(float));
++		mesh.pTexCoords = (vec2*) malloc(nMaxVertices * sizeof(vec2));
++		mesh.pIndices = (unsigned short*) malloc(nMaxIndices * sizeof(unsigned short));
+ 
+ 		for(i = 0; i < game->players; i++) {
+ 			if (game->player[i].data.trail_height > 0 ) {
+diff --git a/GLtron/video/trail.c b/GLtron/video/trail.c
+index 43670ac..97f1368 100644
+--- a/GLtron/video/trail.c
++++ b/GLtron/video/trail.c
+@@ -218,11 +218,14 @@ void drawTrailShadow(Player* p) {
+ 	glMultMatrixf(shadow_matrix);
+ 
+ 	/* geometry */
+-	mesh.pVertices = (vec3*) malloc(1000 * sizeof(vec3));
+-	mesh.pNormals = (vec3*) malloc(1000 * sizeof(vec3));
+-	mesh.pColors = (unsigned char*) malloc(1000 * 4 * sizeof(float));
+-	mesh.pTexCoords = (vec2*) malloc(1000 * sizeof(vec2));
+-	mesh.pIndices = (unsigned short*) malloc(1000 * 2);
++	// up to 4 vertices and 6 indices per trail segment, plus the bow
++	int nMaxVertices = 4 * p->data.nTrails + 64;
++	int nMaxIndices = 6 * p->data.nTrails + 128;
++	mesh.pVertices = (vec3*) malloc(nMaxVertices * sizeof(vec3));
++	mesh.pNormals = (vec3*) malloc(nMaxVertices * sizeof(vec3));
++	mesh.pColors = (unsigned char*) malloc(nMaxVertices * 4 * sizeof(float));
++	mesh.pTexCoords = (vec2*) malloc(nMaxVertices * sizeof(vec2));
++	mesh.pIndices = (unsigned short*) malloc(nMaxIndices * sizeof(unsigned short));
+ 	mesh.iUsed = 0;
+ 	
+ 	trailGeometry(p, &p->profile, &mesh, &vOffset, &iOffset);
+diff --git a/GLtron/video/video.c b/GLtron/video/video.c
+index 1cdff06..bc24eb1 100644
+--- a/GLtron/video/video.c
++++ b/GLtron/video/video.c
+@@ -176,8 +176,9 @@ void initVideoData(void) {
+ 
+ 	{
+ 		Visual *d = gScreen;
+-		d->w = getSettingi("width"); 
+-		d->h = getSettingi("height"); 
++		// the window's size in pixels: not the same as the settings in
++		// fullscreen or on Retina displays
++		nebu_Video_GetPixelDimension(&d->w, &d->h);
+ 		d->vp_x = 0; d->vp_y = 0;
+ 		d->vp_w = d->w; d->vp_h = d->h;
+ 		d->onScreen = -1;
+@@ -206,8 +207,7 @@ void initGameScreen(void)
+ {
+ 	Visual *d;
+ 	d = gScreen;
+-	d->w = getSettingi("width");
+-	d->h = getSettingi("height"); 
++	nebu_Video_GetPixelDimension(&d->w, &d->h);
+ 	d->vp_x = 0; d->vp_y = 0;
+ 	d->vp_w = d->w; d->vp_h = d->h;
+ }
+diff --git a/GLtron/video/visuals_2d.c b/GLtron/video/visuals_2d.c
+index 0a99bb9..920caa8 100644
+--- a/GLtron/video/visuals_2d.c
++++ b/GLtron/video/visuals_2d.c
+@@ -7,6 +7,7 @@
+ 
+ #include "base/nebu_math.h"
+ #include "video/nebu_renderer_gl.h"
++#include "video/nebu_video_system.h"
+ 
+ #include "base/nebu_debug_memory.h"
+ /* draw a 2d map */
+@@ -112,7 +113,7 @@ void draw2D( nebu_Rect *pRect )
+ 
+ 		getPositionFromData(&x, &y, &p->data);
+ 		
+-		glPointSize(2);
++		glPointSize(2 * nebu_Video_GetPixelRatio());
+         glEnableClientState(GL_VERTEX_ARRAY);
+         float point[] = { x, y };
+         glVertexPointer(2, GL_FLOAT, 0, point);
+@@ -132,6 +133,7 @@ void draw2D( nebu_Rect *pRect )
+         glVertexPointer(2, GL_FLOAT, 0, vertices);
+         glDrawArrays(GL_LINES, 0, 2 * p->data.nTrails);
+         glDisableClientState(GL_VERTEX_ARRAY);
++        free(vertices);
+         
+ 		// I have no idea what the following was necessary for
+ 		// TODO: figure it out and rewrite or remove
+diff --git a/Resources/scripts/menu.lua b/Resources/scripts/menu.lua
+index 60ba3e5..e0bbf42 100644
+--- a/Resources/scripts/menu.lua
++++ b/Resources/scripts/menu.lua
+@@ -464,14 +464,15 @@ MainGameMenu = {
+ 			tmp.resolution = 0
+ 			local i
+ 			local n = table.getn(Menu[menu].widths)
+-			for i = 1,n do
++			for i = 1,n-1 do
+ 				if (settings.width == Menu[menu].widths[i]) and (settings.height == Menu[menu].heights[i]) then
+ 					tmp.resolution = i
+ 				end
+ 			end
++			-- the last entry is whatever is set now
++			Menu[menu].widths[n] = settings.width
++			Menu[menu].heights[n] = settings.height
+ 			if(tmp.resolution == 0) then
+-				Menu[menu].widths[n] = settings.width
+-				Menu[menu].heights[n] = settings.height
+ 				-- Menu[menu].labels[n] = string.format(Menu[menu].labels[n], settings.width, settings.height)
+ 				tmp.resolution = n
+ 			end
+@@ -482,15 +483,15 @@ MainGameMenu = {
+ 			"800 x 600", "1024 x 768",
+ 			"1280 x 720", "1280 x 1024", "1400 x 1050",
+ 			"1600 x 1024", "1600 x 1200", "1680 x 1050",
+-			"1920 x 1080", "1920 x 1200", "2560 x 1440", -- "custom" -- "custom(%d, %d)"
++			"1920 x 1080", "1920 x 1200", "2560 x 1440", "custom"
+ 			},
+ 		values = {
+-			1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
++			1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+ 		},
+ 		widths = {
+ 			800, 1024,
+ 			1280,
+-			1280, 1280, 1400, 1600, 1600, 1680,
++			1280, 1400, 1600, 1600, 1680,
+ 			1920, 1920, 2560, 0
+ 		},
+ 		heights = {
