@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Olduvai-*.dmg",
+        "sourcePortStub": "olduvai",
+        "buildType": 1
+    }
+]

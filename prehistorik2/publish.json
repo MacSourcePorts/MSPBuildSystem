@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Prehistorik 2 Reboot-*.dmg",
+        "sourcePortStub": "prehistorik2",
+        "buildType": 1
+    }
+]

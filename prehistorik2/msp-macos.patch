@@ -1,0 +1,267 @@
+diff --git a/mac/datapath.c b/mac/datapath.c
+new file mode 100644
+index 0000000..e63c77b
+--- /dev/null
++++ b/mac/datapath.c
+@@ -0,0 +1,59 @@
++/*
++ * macOS: the player's game files, settings and saved game are all in
++ * ~/Library/Application Support/Prehistorik2
++ */
++#include <fts.h>
++#include <limits.h>
++#include <strings.h>
++#include <SDL.h>
++#include "mac/datapath.h"
++
++const char *mac_support_path(void) {
++	static char *path;
++	if (!path) {
++		path = SDL_GetPrefPath("", "Prehistorik2"); /* creates it */
++	}
++	return path;
++}
++
++/* the folder with the game files: Application Support/Prehistorik2 or any folder in it,
++ * so a whole GOG installation can be copied there. The caller frees the result. */
++char *mac_find_data(void) {
++	const char *root = mac_support_path();
++	if (!root) {
++		return 0;
++	}
++	char start[PATH_MAX];
++	snprintf(start, sizeof(start), "%s", root);
++	for (size_t len = strlen(start); len > 1 && start[len - 1] == '/'; --len) {
++		start[len - 1] = 0;
++	}
++	char *paths[] = { start, 0 };
++	char *found = 0;
++	FTS *fts = fts_open(paths, FTS_LOGICAL | FTS_NOCHDIR, 0);
++	if (fts) {
++		FTSENT *e;
++		while (!found && (e = fts_read(fts)) != 0) {
++			if (e->fts_info == FTS_D && e->fts_level > 8) {
++				fts_set(fts, e, FTS_SKIP);
++			} else if (e->fts_info == FTS_F && strcasecmp(e->fts_name, "MOTIF.SQZ") == 0) {
++				found = strndup(e->fts_path, e->fts_pathlen - e->fts_namelen - 1);
++			}
++		}
++		fts_close(fts);
++	}
++	return found ? found : strdup(start);
++}
++
++void mac_alert_no_data(const char *path) {
++	char message[PATH_MAX + 512];
++	snprintf(message, sizeof(message),
++		"The files of the original DOS version of Prehistorik 2 (*.SQZ and *.TRK) are needed.\n\n"
++		"Copy them into this folder, then open the game again:\n%s\n\n"
++		"In the GOG.com version they are in the folder \"data/PREH2\".", path);
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Prehistorik 2 files not found", message, 0);
++}
++
++void mac_alert_error(const char *message) {
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Prehistorik 2", message, 0);
++}
+diff --git a/mac/datapath.h b/mac/datapath.h
+new file mode 100644
+index 0000000..890e10e
+--- /dev/null
++++ b/mac/datapath.h
+@@ -0,0 +1,9 @@
++#ifndef MAC_DATAPATH_H__
++#define MAC_DATAPATH_H__
++
++const char *mac_support_path(void);
++char *mac_find_data(void);
++void mac_alert_no_data(const char *path);
++void mac_alert_error(const char *message);
++
++#endif
+diff --git a/main.c b/main.c
+index 4a220cc..bdcd120 100644
+--- a/main.c
++++ b/main.c
+@@ -4,14 +4,24 @@
+ #include "sys.h"
+ #include "mixer.h"
+ #include "util.h"
++#ifdef __APPLE__
++#include "mac/datapath.h"
++#endif
+ 
+ struct options_t g_options;
+ 
+ static const char *DEFAULT_DATA_PATH = ".";
+ 
++#ifdef __APPLE__
++// same as mac/launcher.sh
++static const int DEFAULT_SCALE_FACTOR = 3;
++
++static const char *DEFAULT_SCALE_FILTER = "xbr";
++#else
+ static const int DEFAULT_SCALE_FACTOR = 2;
+ 
+ static const char *DEFAULT_SCALE_FILTER = 0; // nearest pixel sampling
++#endif
+ 
+ static const char *USAGE =
+ 	"Usage: %s [OPTIONS]...\n"
+@@ -163,11 +173,22 @@ int main(int argc, char *argv[]) {
+ 			return -1;
+ 		}
+ 	}
++#endif
++#ifdef __APPLE__
++	if (data_path == DEFAULT_DATA_PATH) { // no path on the command line
++		char *path = mac_find_data();
++		if (path) {
++			data_path = path;
++		}
++	}
+ #endif
+ 	g_options.data_path = data_path;
+ 	struct game_t *game = detect_game(data_path);
+ 	if (!game) {
+ 		fprintf(stdout, "No data files found\n");
++#ifdef __APPLE__
++		mac_alert_no_data(data_path);
++#endif
+ 	} else {
+ 		g_sys.init();
+ 		if (!screen_size_option && g_sys.get_pref_path && g_sys.get_pref_path()) { /* port: SETTINGS > WIDTH */
+diff --git a/p2/menu_ext.c b/p2/menu_ext.c
+index 25e46a3..fb45ff9 100644
+--- a/p2/menu_ext.c
++++ b/p2/menu_ext.c
+@@ -504,12 +504,16 @@ void do_settings_screen() {
+ 		return;
+ 	}
+ 	int row = 0;
++	const int count = g_sys.open_editor ? SETTING_COUNT : SETTING_EDITOR; /* it's the last one */
++	if (g_sys.get_fullscreen) { /* it may have been switched with the keyboard */
++		_settings.fullscreen = g_sys.get_fullscreen();
++	}
+ 	bool first = true;
+ 	for (;;) {
+ 		memcpy(_option_bitmap, _option_background, sizeof(_option_bitmap));
+ 		const bool restart = g_options.width_setting && _settings.width != GAME_SCREEN_W;
+ 		draw_text_centered(_option_bitmap, 100, restart ? "WIDTH AT RESTART" : "SETTINGS", &_menu2_yellow);
+-		for (int i = 0; i < SETTING_COUNT; ++i) {
++		for (int i = 0; i < count; ++i) {
+ 			char line[32];
+ 			switch (i) {
+ 			case SETTING_HD:
+@@ -545,9 +549,9 @@ void do_settings_screen() {
+ 			break;
+ 		}
+ 		if (keys & OPT_KEY_UP) {
+-			row = (row + SETTING_COUNT - 1) % SETTING_COUNT;
++			row = (row + count - 1) % count;
+ 		} else if (keys & OPT_KEY_DOWN) {
+-			row = (row + 1) % SETTING_COUNT;
++			row = (row + 1) % count;
+ 		} else if (keys & (OPT_KEY_FIRE | OPT_KEY_LEFT | OPT_KEY_RIGHT)) {
+ 			const int dir = (keys & OPT_KEY_LEFT) ? -1 : 1;
+ 			switch (row) {
+diff --git a/sys_sdl2.c b/sys_sdl2.c
+index c74b49c..4231d4f 100644
+--- a/sys_sdl2.c
++++ b/sys_sdl2.c
+@@ -5,6 +5,9 @@
+ #include "util.h"
+ #include "xbr.h"
+ #include "hd.h"
++#ifdef __APPLE__
++#include "mac/datapath.h"
++#endif
+ 
+ #define COPPER_BARS_H 80
+ #define MAX_SPRITES 256
+@@ -169,6 +172,14 @@ static void sdl2_set_screen_size(int w, int h, const char *caption, int scale, c
+ 	} else {
+ 		print_warning("Unhandled filter '%s'", filter);
+ 	}
++#ifdef __APPLE__
++	SDL_Rect usable;
++	if (SDL_GetDisplayUsableBounds(0, &usable) == 0) { /* less if the window doesn't fit */
++		while (scale > 1 && (w * scale > usable.w || h * scale + 32 > usable.h)) {
++			--scale;
++		}
++	}
++#endif
+ 	const int window_w = w * scale;
+ 	const int window_h = h * scale;
+ 	const int flags = (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE) | SDL_WINDOW_ALLOW_HIGHDPI; /* port: Retina */
+@@ -304,7 +315,11 @@ static const char *sdl2_get_pref_path() {
+ 	static char *path;
+ 	if (!path) {
+ 		const char *test = getenv("BLUES_PREF_PATH"); /* tests: keep the player's settings untouched */
++#ifdef __APPLE__
++		path = SDL_strdup(test ? test : mac_support_path());
++#else
+ 		path = test ? SDL_strdup(test) : SDL_GetPrefPath("Titus", "Prehistorik 2");
++#endif
+ 	}
+ 	return path;
+ }
+@@ -980,6 +995,7 @@ static bool sdl2_input_capture(int action) {
+ 	}
+ }
+ 
++#ifndef NO_EDITOR
+ /* --- the level editor window (mac/editor), a separate process of the app --- */
+ 
+ #include <limits.h>
+@@ -1030,6 +1046,8 @@ static bool sdl2_open_editor(const char *data_path, int level) {
+ 	return true;
+ }
+ 
++#endif /* NO_EDITOR */
++
+ static void sdl2_input_reset() {
+ 	memcpy(_keys, _default_keys, sizeof(_keys));
+ 	memcpy(_buttons, _default_buttons, sizeof(_buttons));
+@@ -1461,7 +1479,7 @@ static void sdl2_process_events() {
+ 				SDL_PauseAudio(paused);
+ 			}
+ 		}
+-		if (!paused) {
++		if (!paused || g_sys.input.quit) { /* quitting works while paused */
+ 			break;
+ 		}
+ 		render_pause_overlay();
+@@ -1639,7 +1657,9 @@ struct sys_t g_sys = {
+ 	.input_binding_text = sdl2_input_binding_text,
+ 	.input_capture = sdl2_input_capture,
+ 	.input_reset = sdl2_input_reset,
++#ifndef NO_EDITOR
+ 	.open_editor = sdl2_open_editor,
++#endif
+ 	.set_fullscreen = sdl2_set_fullscreen,
+ 	.get_fullscreen = sdl2_get_fullscreen,
+ 	.get_pref_path = sdl2_get_pref_path,
+diff --git a/util.c b/util.c
+index eb622f3..cac24d0 100644
+--- a/util.c
++++ b/util.c
+@@ -4,6 +4,9 @@
+ #include <sys/unistd.h>
+ #include "sys.h"
+ #include "util.h"
++#ifdef __APPLE__
++#include "mac/datapath.h"
++#endif
+ 
+ int g_debug_mask = 0;
+ 
+@@ -55,6 +58,9 @@ void print_error(const char *msg, ...) {
+ 	va_end(va);
+ 	fprintf(stderr, "ERROR: %s!\n", buf);
+ 	g_sys.print_log(stderr, buf);
++#ifdef __APPLE__
++	mac_alert_error(buf); // an app has no visible stderr
++#endif
+ 	exit(-1);
+ }
+ 
