@@ -1,0 +1,414 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index beac5d9..b7b06f3 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -53,6 +53,7 @@ set(SOURCES
+ 	system/glfuncs.cpp
+ 	system/inivals.cpp
+ 	system/inpt.cpp
++	system/macpaths.cpp
+ 	system/movie.cpp
+ 	system/null_backend.cpp
+ 	system/perf.cpp
+@@ -308,7 +309,7 @@ if(CMAKE_BUILD_TYPE MATCHES [dD][eE][bB][uU][gG])
+       target_link_libraries(UA_source "-fsanitize=address")
+    endif()
+ else()
+-	target_compile_options(UA_source PUBLIC "-g" "-O0")
++	# optimized as the build type says
+ 	#target_compile_options(UA_source PUBLIC "-O2" "-s")
+ endif()
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 6134474..61ff161 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -10,6 +10,7 @@
+ #include <unistd.h>
+ #endif
+ #include "system/fsmgr.h"
++#include "system/macpaths.h"
+ #include "system/system.h"
+ #include "env.h"
+ 
+@@ -2400,7 +2401,16 @@ int main(int argc, char *argv[])
+     }
+     
+     System::IniConf::Init();
++#ifdef __APPLE__
++    if ( !System::MacPaths::EnterGameFolder(!System::CmdLine::Has("headless") && !System::CmdLine::Has("list-levels")) )
++        return 1;
++#endif
++
+     FSMgr::iDir::setBaseDir("");
++
++#ifdef __APPLE__
++    System::MacPaths::AddBundledFiles();
++#endif
+     
+     HandleMods();
+     
+diff --git a/src/system/fsmgr.cpp b/src/system/fsmgr.cpp
+index 3e87ba2..f722d65 100644
+--- a/src/system/fsmgr.cpp
++++ b/src/system/fsmgr.cpp
+@@ -356,6 +356,39 @@ bool iDir::replacePath(const std::string &path, const std::string &diskPath)
+ 
+ 
+ 
++bool iDir::addMissing(const std::string &name, const std::string &diskPath)
++{
++    iNode *added = _createNodeFromPath(diskPath);
++
++    if (!added)
++        return false;
++
++    iNode *present = directories.getNode(name);
++
++    if (!present)
++    {
++        added->name = name;
++        directories.addNode(added);
++        return true;
++    }
++
++    bool dirs = (added->getType() == NTYPE_DIR && present->getType() == NTYPE_DIR);
++
++    if (dirs)
++    {
++        std::list<iNode *> files = ((iDir *)added)->nodes;
++
++        for (iNode *file : files)
++        {
++            if ( !((iDir *)present)->getNode(file->name) )
++                ((iDir *)present)->addNode(file); // Detaches it from the other
++        }
++    }
++
++    delete added;
++    return dirs;
++}
++
+ iNode *iDir::_parseNodePath(const std::string &vpath, std::string *out)
+ {
+     iDir *curdir = this;
+diff --git a/src/system/fsmgr.h b/src/system/fsmgr.h
+index a155218..14fb3a3 100644
+--- a/src/system/fsmgr.h
++++ b/src/system/fsmgr.h
+@@ -88,6 +88,11 @@ public:
+     static void setBaseDir(const std::string &path);
+     static bool replacePath(const std::string &path, const std::string &diskPath);
+ 
++    // Adds the files of a folder on the disk to the base directory's folder
++    // of this name, or the whole folder if there's none; files already there
++    // stay
++    static bool addMissing(const std::string &name, const std::string &diskPath);
++
+     static bool createDir(const std::string &path);
+     static bool deleteDir(const std::string &path);
+     static DirIter readDir(const std::string &path);
+diff --git a/src/system/gfx.cpp b/src/system/gfx.cpp
+index 2922164..8b923c8 100644
+--- a/src/system/gfx.cpp
++++ b/src/system/gfx.cpp
+@@ -417,7 +417,10 @@ size_t GFXEngine::ReadIniDisplaySettings()
+         break;
+     }
+ 
+-    SetResVariables( System::GetResolution() );
++    LoadInterfaceScale();
++
++    _windowResolution = System::GetResolution();
++    SetResVariables( InterfaceResolution(_windowResolution) );
+ 
+     _disable_lowres = System::IniConf::GfxDisableLowres.Get<bool>();
+ 
+@@ -1853,10 +1856,16 @@ bool GFXEngine::UpdateResolution()
+ {
+     Common::Point res = System::GetResolution();
+ 
+-    if (res == _resolution || res.x <= 0 || res.y <= 0)
++    if (res.x <= 0 || res.y <= 0)
++        return false;
++
++    Common::Point interfaceRes = InterfaceResolution(res);
++
++    if (res == _windowResolution && interfaceRes == _resolution)
+         return false;
+ 
+-    SetResVariables(res);
++    _windowResolution = res;
++    SetResVariables(interfaceRes);
+     ApplyResolution();
+     RecreateScreenSurface();
+     _backend->WindowResized();
+@@ -1864,6 +1873,71 @@ bool GFXEngine::UpdateResolution()
+     return true;
+ }
+ 
++// The interface is laid out for a smaller screen than the window and scaled
++// up to it, so that it stays readable on large displays; the world is drawn
++// with all of the window's pixels. By default as on a screen 600 pixels high.
++static const float InterfaceHeight = 600.0;
++static const char * const InterfaceScaleFile = "env/ui_scale.def";
++
++float GFXEngine::InterfaceScale(Common::Point window) const
++{
++    float scale = _interfacePercent > 0 ? _interfacePercent / 100.0 : window.y / InterfaceHeight;
++
++    // The menus need 640x480
++    scale = std::min(scale, std::min(window.x / 640.0f, window.y / 480.0f));
++    return std::max(scale, 1.0f);
++}
++
++Common::Point GFXEngine::InterfaceResolution(Common::Point window) const
++{
++    float scale = InterfaceScale(window);
++    return Common::Point( (int)(window.x / scale + 0.5), (int)(window.y / scale + 0.5) );
++}
++
++void GFXEngine::LoadInterfaceScale()
++{
++    _interfacePercent = 0;
++
++    FSMgr::FileHandle *f = FSMgr::iDir::openFileAlloc(InterfaceScaleFile, "r");
++    if (!f)
++        return;
++
++    std::string line;
++    if (f->ReadLine(&line))
++    {
++        int percent = atoi(line.c_str());
++        if (percent >= 100 && percent <= 1000)
++            _interfacePercent = percent;
++    }
++
++    delete f;
++}
++
++void GFXEngine::ChangeInterfaceScale(int steps)
++{
++    if (steps == 0)
++        _interfacePercent = 0;
++    else
++    {
++        // From the scale as it is, to the next multiple of 10%
++        Common::Point window = System::GetResolution();
++        int percent = (int)(InterfaceScale(window) * 10.0 + 0.5) * 10 + steps * 10;
++
++        _interfacePercent = std::max(percent, 100);
++        _interfacePercent = std::max((int)(InterfaceScale(window) * 100.0), 100);
++    }
++
++    // The game lays out its screen again with the next frame, as when the
++    // window's size changes
++
++    FSMgr::FileHandle *f = FSMgr::iDir::openFileAlloc(InterfaceScaleFile, "w");
++    if (f)
++    {
++        f->printf("%d\n", _interfacePercent);
++        delete f;
++    }
++}
++
+ void GFXEngine::SetTracyRmp(ResBitmap *rmp)
+ {
+     setRSTR_trcRmp(rmp);
+diff --git a/src/system/gfx.h b/src/system/gfx.h
+index f6c1f88..7fe19d0 100644
+--- a/src/system/gfx.h
++++ b/src/system/gfx.h
+@@ -595,6 +595,10 @@ public:
+     const vec3d &GetColorEffectInv() const { return _invClr; };
+     
+     Common::Point ConvertPosTo2DStuff(const Common::Point &pos);
++
++    // Makes the interface larger or smaller by steps of 10%, or for 0 as
++    // large as the window's height gives, and keeps that for the next start
++    void ChangeInterfaceScale(int steps);
+     
+     void Rasterize(uint32_t RasterEtapes = RASTER_ALL);
+     
+@@ -630,6 +634,10 @@ protected:
+     void ApplyResolution();
+ 
+     bool SetResVariables(Common::Point res);
++
++    float InterfaceScale(Common::Point window) const;
++    Common::Point InterfaceResolution(Common::Point window) const;
++    void LoadInterfaceScale();
+     
+ 
+ public:
+@@ -691,7 +699,9 @@ public:
+     
+ protected:
+     // Display class
+-    Common::Point _resolution;
++    Common::Point _resolution; // The interface's
++    Common::Point _windowResolution;
++    int _interfacePercent = 0; // 0 for the window's height
+ 
+     // Win3d
+     mat4x4f _frustum;
+diff --git a/src/system/macpaths.cpp b/src/system/macpaths.cpp
+new file mode 100644
+index 0000000..8513c2f
+--- /dev/null
++++ b/src/system/macpaths.cpp
+@@ -0,0 +1,80 @@
++#ifdef __APPLE__
++
++#include <cstdio>
++#include <string>
++#include <unistd.h>
++#include <SDL3/SDL.h>
++
++#include "macpaths.h"
++#include "fsmgr.h"
++
++namespace System
++{
++namespace MacPaths
++{
++
++static bool HasGameFiles(const std::string &folder)
++{
++    // As on the CD or in small letters, for case-sensitive volumes
++    return access((folder + "/DATA/WORLD.INI").c_str(), R_OK) == 0 ||
++           access((folder + "/data/world.ini").c_str(), R_OK) == 0;
++}
++
++bool EnterGameFolder(bool showAlert)
++{
++    if ( HasGameFiles(".") )
++        return true;
++
++    std::string support;
++
++    // Makes the folder, for the player to find it
++    if ( char *path = SDL_GetPrefPath(NULL, "UrbanAssault") )
++    {
++        support = path;
++        SDL_free(path);
++    }
++
++    if ( !support.empty() && support.back() == '/' )
++        support.pop_back();
++
++    if ( !support.empty() )
++    {
++        for ( const std::string &folder : {support, support + "/GAME", support + "/Game", support + "/game"} )
++        {
++            if ( HasGameFiles(folder) )
++                return chdir(folder.c_str()) == 0;
++        }
++    }
++
++    const char *message = "The Urban Assault game files were not found.\n\n"
++                          "Copy the contents of the Game folder of the Urban Assault CD (DATA, ENV, LEVELS, "
++                          "LOCALE, SAVE and the rest) to this folder in your home folder:\n\n"
++                          "Library/Application Support/UrbanAssault";
++
++    if ( showAlert )
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenUA", message, NULL);
++
++    fprintf(stderr, "%s\n", message);
++    return false;
++}
++
++void AddBundledFiles()
++{
++    // Contents/Resources in an app
++    const char *base = SDL_GetBasePath();
++
++    if ( !base )
++        return;
++
++    for ( const char *name : {"res", "fonts", "locale"} )
++        FSMgr::iDir::addMissing(name, std::string(base) + name);
++
++    // The CD has these, but the game doesn't start without them
++    for ( const char *name : {"env", "save"} )
++        FSMgr::iDir::GetRoot()->MakeDir(name);
++}
++
++}
++}
++
++#endif
+diff --git a/src/system/macpaths.h b/src/system/macpaths.h
+new file mode 100644
+index 0000000..bfd3a0d
+--- /dev/null
++++ b/src/system/macpaths.h
+@@ -0,0 +1,23 @@
++#ifndef SYSTEM_MACPATHS_H_INCLUDED
++#define SYSTEM_MACPATHS_H_INCLUDED
++
++namespace System
++{
++namespace MacPaths
++{
++
++// Changes to the folder with the game's files: the current one if they are
++// there, as when started in a terminal, or else
++// ~/Library/Application Support/UrbanAssault, or a Game folder in it, as
++// copied from the CD. False, after saying where to put them, if they are in
++// none of these.
++bool EnterGameFolder(bool showAlert);
++
++// Adds the files the app comes with (res, fonts and languages) to the game's,
++// which go first
++void AddBundledFiles();
++
++}
++}
++
++#endif
+diff --git a/src/system/system.cpp b/src/system/system.cpp
+index 4adaac5..72b26f0 100644
+--- a/src/system/system.cpp
++++ b/src/system/system.cpp
+@@ -3,6 +3,7 @@
+ #include "../fmtlib/printf.h"
+ 
+ #include "system.h"
++#include "gfx.h"
+ #include "fsmgr.h"
+ #include "../utils.h"
+ 
+@@ -304,6 +305,32 @@ bool ProcessEvents()
+ 
+                 continue;
+             }
++
++            // Command with +, - and 0 changes the size of the interface
++            if ( (event.key.mod & SDL_KMOD_GUI) && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) )
++            {
++                switch ( event.key.key )
++                {
++                case SDLK_PLUS:
++                case SDLK_EQUALS:
++                case SDLK_KP_PLUS:
++                    GFX::Engine.ChangeInterfaceScale(1);
++                    continue;
++
++                case SDLK_MINUS:
++                case SDLK_KP_MINUS:
++                    GFX::Engine.ChangeInterfaceScale(-1);
++                    continue;
++
++                case SDLK_0:
++                case SDLK_KP_0:
++                    GFX::Engine.ChangeInterfaceScale(0);
++                    continue;
++
++                default:
++                    break;
++                }
++            }
+             break;
+ 
+         case SDL_EVENT_QUIT:

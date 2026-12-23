@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenUA-*.dmg",
+        "sourcePortStub": "openua",
+        "buildType": 1
+    }
+]
