@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "World of Padman-*.dmg",
+        "sourcePortStub": "worldofpadman",
+        "buildType": 1
+    }
+]

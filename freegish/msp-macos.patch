@@ -1,0 +1,1325 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index afe6eef..2f44ff5 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -9,6 +9,7 @@ set(GISH_SRCS
+     game/credits.c
+     game/custom.c
+     game/damage.c
++    game/datapath.c
+     game/debug.c
+     game/editor.c
+     game/game.c
+@@ -69,6 +70,7 @@ set(GISH_H
+     game/credits.h
+     game/custom.h
+     game/damage.h
++    game/datapath.h
+     game/debug.h
+     game/editor.h
+     game/english.h
+diff --git a/src/audio/audio.c b/src/audio/audio.c
+index 0eeddbb..64d29da 100644
+--- a/src/audio/audio.c
++++ b/src/audio/audio.c
+@@ -27,7 +27,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+   #include <unistd.h>
+ #endif
+ 
++#include <limits.h>
++
+ #include "../audio/audio.h"
++#include "../game/datapath.h"
+ #include "../game/gameaudio.h"
+ #include "../game/game.h"
+ #include "../game/options.h"
+@@ -210,11 +213,10 @@ void loadwav(int buffernum,char *filename)
+   unsigned char temp;
+   ALenum format;
+ 
+-  char filename_with_folder[256];
+-  sprintf(filename_with_folder, "%s/%s/sound/%s", datapacks_folder, loaded_datapack, filename); // MAYBE: add ability to list several datapacks and try loading them one by one
++  char filename_with_folder[PATH_MAX];
++  datapath(filename_with_folder, "sound", filename);
+   printf("Loading sound: %s\n", filename_with_folder);
+   fflush(stdout);
+-  filename_with_folder[255] = 0; // safety first
+ 
+   if (!SDL_LoadWAV(filename_with_folder,&wavspec,&wavbuffer,&wavlength)){
+     printf("Error loading audio! %s\n", SDL_GetError());
+diff --git a/src/game/config.c b/src/game/config.c
+index 62cfe85..e63ccc6 100644
+--- a/src/game/config.c
++++ b/src/game/config.c
+@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include <sys/types.h>
+ 
+ #include "../game/config.h"
++#include "../game/datapath.h"
+ #include "../game/options.h"
+ #include "../game/socket.h"
+ #include "../input/keyboard.h"
+@@ -135,6 +136,7 @@ void loadconfig(void)
+   config.sound=1;
+   config.music=1;
+   config.joystick=1;
++  config.turbomode=1;
+ 
+   option.sound=1;
+   option.music=1;
+@@ -179,6 +181,7 @@ void loadconfig(void)
+   optionreadint(&config.sound,"sound=");
+   optionreadint(&config.music,"music=");
+   optionreadint(&config.joystick,"joystick=");
++  optionreadint(&config.turbomode,"turbomode=");
+ 
+   optionreadint(&option.sound,"soundon=");
+   optionreadint(&option.music,"musicon=");
+@@ -233,6 +236,7 @@ void loadconfig(void)
+ 
+   optionreadstring(datapacks_folder, "datapacks_folder=", 32);
+   optionreadstring(loaded_datapack, "loaded_datapack=", 32);
++  optionreadint(&datapack_picked,"datapack_picked=");
+ 
+   if (datapacks_folder[0] == 0)
+       strcpy(datapacks_folder, "datapacks");
+@@ -286,6 +290,7 @@ void saveconfig(void)
+   optionwriteint(fp, &config.sound,"sound=");
+   optionwriteint(fp, &config.music,"music=");
+   optionwriteint(fp, &config.joystick,"joystick=");
++  optionwriteint(fp, &config.turbomode,"turbomode=");
+ 
+   optionwriteint(fp, &option.sound,"soundon=");
+   optionwriteint(fp, &option.music,"musicon=");
+@@ -341,6 +346,7 @@ void saveconfig(void)
+   }
+   optionwritestring(fp, datapacks_folder, "datapacks_folder=", 32);
+   optionwritestring(fp, loaded_datapack, "loaded_datapack=", 32);
++  optionwriteint(fp, &datapack_picked,"datapack_picked=");
+   fclose(fp);
+   }
+ 
+diff --git a/src/game/config.h b/src/game/config.h
+index a73b6f5..1b47297 100644
+--- a/src/game/config.h
++++ b/src/game/config.h
+@@ -43,6 +43,7 @@ typedef struct {
+   int sound;
+   int music;
+   int joystick;
++  int turbomode;
+   } _config;
+ 
+ extern _config config;
+diff --git a/src/game/custom.c b/src/game/custom.c
+index 79436a5..023d689 100644
+--- a/src/game/custom.c
++++ b/src/game/custom.c
+@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../game/custom.h"
+ #include "../game/config.h"
++#include "../game/datapath.h"
+ #include "../game/gameaudio.h"
+ #include "../game/english.h"
+ #include "../game/game.h"
+@@ -60,6 +61,8 @@ void custommenu(void)
+   {
+   int count;
+ 
++  user_levels_first=1;
++
+   resetmenuitems();
+ 
+   joymenunum=1;
+@@ -146,6 +149,8 @@ void custommenu(void)
+       }
+     }
+ 
++  user_levels_first=0;
++
+   resetmenuitems();
+   }
+ 
+@@ -157,7 +162,7 @@ void loadlevelmenu(void)
+   int pagenum;
+   char path[PATH_MAX];
+ 
+-  listfiles(userpath(path,"level",NULL),"*.lvl",levellist,1024,0);
++  listlevels("*.lvl",levellist,1024);
+ 
+   numoffiles=0;
+   while (levellist[numoffiles][0]!=0)
+@@ -253,7 +258,7 @@ void playcampaignmenu(void)
+   int pagenum;
+   char path[PATH_MAX];
+ 
+-  listfiles(userpath(path,"level",NULL),"*.gmp",levellist,1024,0);
++  listlevels("*.gmp",levellist,1024);
+ 
+   numoffiles=0;
+   while (levellist[numoffiles][0]!=0)
+@@ -502,7 +507,7 @@ void loadmappack(void)
+   FILE *fp;
+   char path[PATH_MAX];
+ 
+-  if ((fp=fopen(userpath(path,"level",mappack.filename),"rb"))!=NULL)
++  if ((fp=fopen(levelpath(path,mappack.filename),"rb"))!=NULL)
+     {
+     fread2(&version,4,1,fp);
+ 
+diff --git a/src/game/datapath.c b/src/game/datapath.c
+new file mode 100644
+index 0000000..57b4b65
+--- /dev/null
++++ b/src/game/datapath.c
+@@ -0,0 +1,301 @@
++/*
++Copyright (C) 2005, 2010 - Cryptic Sea
++
++This file is part of Gish.
++
++Gish is free software; you can redistribute it and/or
++modify it under the terms of the GNU General Public License
++as published by the Free Software Foundation; either version 2
++of the License, or (at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++
++See the GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program; if not, write to the Free Software
++Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
++*/
++
++#include "../config.h"
++
++#include "../sdl/sdl.h"
++
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "../game/config.h"
++#include "../game/datapath.h"
++#include "../game/options.h"
++#include "../sdl/file.h"
++
++/*
++Where the files of the game come from.
++
++Besides the datapacks in datapacks_folder there can be one called "original":
++the files of the commercial game (version 1.70), used from where they are.
++Nothing is ever written to it.
++*/
++
++#define FREE_DATAPACK "freegish"
++
++int datapack_picked;
++int user_levels_first;
++
++static char original_folder[PATH_MAX]; // "" if the original game wasn't found
++static char newer_folder[PATH_MAX]; // Gish 1.81, which can't be used
++static int first_run;
++
++static int fileexists(const char *folder,const char *file)
++  {
++  char path[PATH_MAX];
++
++  if (snprintf(path,PATH_MAX,"%s/%s",folder,file)>=PATH_MAX)
++    return(0);
++  return(access(path,R_OK)==0);
++  }
++
++// the same picture can be a .png in one datapack and a .tga in another
++static int pictureexists(const char *path)
++  {
++  char other[PATH_MAX];
++  char *extension;
++
++  if (access(path,R_OK)==0)
++    return(1);
++
++  snprintf(other,PATH_MAX,"%s",path);
++  extension=strrchr(other,'.');
++  if (extension==NULL || strlen(extension)!=4)
++    return(0);
++  strcpy(extension,strcmp(extension,".png")==0 ? ".tga" : ".png");
++  return(access(other,R_OK)==0);
++  }
++
++static void checkoriginalfolder(const char *folder)
++  {
++  if (!fileexists(folder,"level/sewer1.lvl"))
++    return;
++
++  if ((fileexists(folder,"texture/font00.tga") || fileexists(folder,"texture/font00.png")) && fileexists(folder,"tile01"))
++    {
++    if (original_folder[0]==0)
++      snprintf(original_folder,PATH_MAX,"%s",folder);
++    }
++  else if (fileexists(folder,"font/edmund.png"))
++    {
++    // 1.81 has a different font, menus and tiles
++    if (newer_folder[0]==0)
++      snprintf(newer_folder,PATH_MAX,"%s",folder);
++    }
++  }
++
++static void findoriginalgame(void)
++  {
++#ifdef MAC
++  char path[PATH_MAX];
++  char line[PATH_MAX+64];
++  char *start,*end;
++  char *home=getenv("HOME");
++  FILE *fp;
++
++  // Application Support/Gish, or the game's folder copied into it
++  checkoriginalfolder(userpath(path,NULL,""));
++  checkoriginalfolder(userpath(path,NULL,"Gish"));
++
++  if (home==NULL)
++    return;
++
++  snprintf(path,PATH_MAX,"%s/Library/Application Support/Steam/steamapps/common/Gish",home);
++  checkoriginalfolder(path);
++
++  // Steam libraries in other places
++  snprintf(path,PATH_MAX,"%s/Library/Application Support/Steam/steamapps/libraryfolders.vdf",home);
++  if ((fp=fopen(path,"r"))!=NULL)
++    {
++    while (fgets(line,sizeof(line),fp)!=NULL)
++      {
++      if ((start=strstr(line,"\"path\""))==NULL)
++        continue;
++      if ((start=strchr(start+6,'"'))==NULL || (end=strchr(start+1,'"'))==NULL)
++        continue;
++      *end=0;
++      if (snprintf(path,PATH_MAX,"%s/steamapps/common/Gish",start+1)<PATH_MAX)
++        checkoriginalfolder(path);
++      }
++    fclose(fp);
++    }
++#endif
++  }
++
++// call after loadconfig() and before the first saveconfig()
++void setupdatapacks(void)
++  {
++  char path[PATH_MAX];
++#ifdef MAC
++  char *base=SDL_GetBasePath(); // Resources in an app
++
++  if (base!=NULL)
++    {
++    chdir(base);
++    SDL_free(base);
++    }
++#endif
++
++  first_run=(access(userpath(path,NULL,"config.txt"),F_OK)!=0);
++
++  findoriginalgame();
++  if (original_folder[0]!=0)
++    printf("Original Gish found in %s\n",original_folder);
++
++  // forget the player's choice if it's gone
++  if (datapack_picked)
++  if (strcmp(loaded_datapack,ORIGINAL_DATAPACK)==0 && original_folder[0]==0)
++    datapack_picked=0;
++
++  if (!datapack_picked)
++    strcpy(loaded_datapack,original_folder[0]!=0 ? ORIGINAL_DATAPACK : FREE_DATAPACK);
++  }
++
++// tell the player how to get the original levels; returns 0 to quit
++int datapackmessage(void)
++  {
++#ifdef MAC
++  char message[PATH_MAX+1024];
++  char path[PATH_MAX];
++  const SDL_MessageBoxButtonData buttons[]=
++    {
++      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Quit"},
++      {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,"Play the Free Levels"},
++    };
++  SDL_MessageBoxData data={SDL_MESSAGEBOX_INFORMATION,NULL,NULL,message,2,buttons,NULL};
++  int button=1;
++
++  if (original_folder[0]!=0)
++    return(1);
++
++  if (newer_folder[0]!=0)
++    {
++    data.title="This version of Gish can't be used";
++    snprintf(message,sizeof(message),
++      "FreeGish needs the files of Gish 1.70, but these are from the newer 1.81:\n%s\n\n"
++      "In Steam, open the Properties of Gish, choose \"version170\" under Betas and let it download, then open FreeGish again.\n\n"
++      "Until then you can play the free levels that come with FreeGish.",newer_folder);
++    }
++  else if (first_run)
++    {
++    data.title="Gish files not found";
++    snprintf(message,sizeof(message),
++      "FreeGish comes with a few free levels. To play all of Gish it needs the files of the original game, version 1.70.\n\n"
++      "They are found by themselves if Gish is installed with Steam (in its Properties, choose \"version170\" under Betas). "
++      "Otherwise copy them into this folder:\n%s",userpath(path,NULL,""));
++    }
++  else
++    return(1);
++
++  if (SDL_ShowMessageBox(&data,&button)<0)
++    return(1);
++  return(button!=0);
++#else
++  return(1);
++#endif
++  }
++
++// the names of the datapacks that can be picked
++void listdatapacks(char filelist[][32],int maxfiles)
++  {
++  char path[PATH_MAX];
++  int count;
++
++  strcpy(path,datapacks_folder);
++  listfiles(path,"*",filelist,maxfiles,1);
++
++  if (original_folder[0]==0)
++    return;
++
++  for (count=0;count<maxfiles && filelist[count][0]!=0;count++)
++  if (strcmp(filelist[count],ORIGINAL_DATAPACK)==0)
++    return;
++
++  if (count<maxfiles-1)
++    {
++    strcpy(filelist[count],ORIGINAL_DATAPACK);
++    filelist[count+1][0]=0;
++    }
++  }
++
++static int usingoriginal(void)
++  {
++  return(original_folder[0]!=0 && strcmp(loaded_datapack,ORIGINAL_DATAPACK)==0);
++  }
++
++// a file of the current datapack; result is PATH_MAX long
++char *datapath(char *result,const char *folder,const char *filename)
++  {
++  if (!usingoriginal())
++    {
++    snprintf(result,PATH_MAX,"%s/%s/%s/%s",datapacks_folder,loaded_datapack,folder,filename);
++    return(result);
++    }
++
++  snprintf(result,PATH_MAX,"%s/%s/%s",original_folder,folder,filename);
++
++  // FreeGish uses a few pictures that the original doesn't have. Not for tiles:
++  // the levels were made for the original's.
++  if (strncmp(filename,"../tile",7)!=0 && strncmp(filename,"../data",7)!=0)
++  if (!pictureexists(result))
++    snprintf(result,PATH_MAX,"%s/%s/%s/%s",datapacks_folder,FREE_DATAPACK,folder,filename);
++
++  return(result);
++  }
++
++// a level or campaign to load, from the current datapack or the player's own
++char *levelpath(char *result,char *filename)
++  {
++  char path[PATH_MAX];
++
++  if (usingoriginal())
++    snprintf(result,PATH_MAX,"%s/level/%s",original_folder,filename);
++  else
++    snprintf(result,PATH_MAX,"%s/%s/level/%s",datapacks_folder,loaded_datapack,filename);
++
++  userpath(path,"level",filename);
++  if (access(path,R_OK)==0)
++  if (user_levels_first || access(result,R_OK)!=0)
++    strcpy(result,path);
++
++  return(result);
++  }
++
++// the player's own levels and those of the current datapack, without duplicates
++void listlevels(char *filespec,char filelist[][32],int maxfiles)
++  {
++  static char list[2048][32];
++  char path[PATH_MAX];
++  int count,count2;
++
++  listfiles(userpath(path,"level",NULL),filespec,list,1024,0);
++  for (count=0;list[count][0]!=0;count++)
++    ;
++
++  if (usingoriginal())
++    snprintf(path,PATH_MAX,"%s/level",original_folder);
++  else
++    snprintf(path,PATH_MAX,"%s/%s/level",datapacks_folder,loaded_datapack);
++  listfiles(path,filespec,list+count,1024,0);
++  for (;list[count][0]!=0;count++)
++    ;
++
++  qsort(list,count,32,comparestrings);
++
++  count2=0;
++  for (int i=0;i<count && count2<maxfiles-1;i++)
++  if (i==0 || strcmp(list[i],list[i-1])!=0)
++    strcpy(filelist[count2++],list[i]);
++  filelist[count2][0]=0;
++  }
+diff --git a/src/game/datapath.h b/src/game/datapath.h
+new file mode 100644
+index 0000000..61bf535
+--- /dev/null
++++ b/src/game/datapath.h
+@@ -0,0 +1,36 @@
++#ifndef GISH_GAME_DATAPATH_H
++#define GISH_GAME_DATAPATH_H
++/*
++Copyright (C) 2005, 2010 - Cryptic Sea
++
++This file is part of Gish.
++
++Gish is free software; you can redistribute it and/or
++modify it under the terms of the GNU General Public License
++as published by the Free Software Foundation; either version 2
++of the License, or (at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++
++See the GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program; if not, write to the Free Software
++Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
++*/
++
++#define ORIGINAL_DATAPACK "original"
++
++void setupdatapacks(void);
++int datapackmessage(void);
++void listdatapacks(char filelist[][32],int maxfiles);
++char *datapath(char *result,const char *folder,const char *filename);
++char *levelpath(char *result,char *filename);
++void listlevels(char *filespec,char filelist[][32],int maxfiles);
++
++extern int datapack_picked; // the player chose the datapack, it's not the default
++extern int user_levels_first; // the player's own levels are used before the datapack's
++
++#endif /* GISH_GAME_DATAPATH_H */
+diff --git a/src/game/game.c b/src/game/game.c
+index 23c108d..473a289 100644
+--- a/src/game/game.c
++++ b/src/game/game.c
+@@ -449,9 +449,9 @@ void gameloop(void)
+     setupviewpoint(view.position,view.orientation);
+ 
+     if (game.oldschool==1)// || game.oldschool==3)
+-      glViewport(0,0,256,256);
++      glViewport(windowinfo.viewx,windowinfo.viewy,256,256);
+     if (game.oldschool==2)
+-      glViewport(0,0,128,128);
++      glViewport(windowinfo.viewx,windowinfo.viewy,128,128);
+ 
+     soundsimulation(view.position,view.orientation);
+ 
+@@ -482,12 +482,12 @@ void gameloop(void)
+     if (game.oldschool==1)// || game.oldschool==3)
+       {
+       glBindTexture(GL_TEXTURE_2D,texture[OLDSCHOOL1_TEXTURE].glname);
+-      glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,256,256,0);
++      glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,windowinfo.viewx,windowinfo.viewy,256,256,0);
+       }
+     if (game.oldschool==2)
+       {
+       glBindTexture(GL_TEXTURE_2D,texture[OLDSCHOOL2_TEXTURE].glname);
+-      glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,128,128,0);
++      glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,windowinfo.viewx,windowinfo.viewy,128,128,0);
+       }
+ 
+     if (game.oldschool==1 || game.oldschool==2)// || game.oldschool==3)
+diff --git a/src/game/level.c b/src/game/level.c
+index 6bdbd4c..87191b7 100644
+--- a/src/game/level.c
++++ b/src/game/level.c
+@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../game/level.h"
+ #include "../game/config.h"
++#include "../game/datapath.h"
+ #include "../game/options.h"
+ #include "../game/block.h"
+ #include "../game/editor.h"
+@@ -199,8 +200,7 @@ void savelevel(char *filename)
+   if (!textureused[count])
+     texture[count].sizex=0;
+   */
+-  sprintf(path, "%s/%s/level/%s", datapacks_folder, loaded_datapack, filename); // MAYBE: add ability to list several datapacks and try loading them one by one
+-  path[255] = 0; // safety first
++  userpath(path, "level", filename); // the datapacks are read-only
+ 
+   if ((fp=fopen(path,"wb"))!=NULL)
+     {
+@@ -318,9 +318,8 @@ int loadlevel(char *filename)
+ 
+   x=0x17AF2E03;
+ 
+-  char filename_with_folder[256];
+-  sprintf(filename_with_folder, "%s/%s/level/%s", datapacks_folder, loaded_datapack, filename); // MAYBE: add ability to list several datapacks and try loading them one by one
+-  filename_with_folder[255] = 0; // safety first
++  char filename_with_folder[PATH_MAX];
++  levelpath(filename_with_folder, filename);
+ 
+   if ((fp=fopen(filename_with_folder,"rb"))==NULL) return LOADLEVELRESULT_FILEERROR;
+ 
+diff --git a/src/game/lighting.c b/src/game/lighting.c
+index 035d4ea..453a036 100644
+--- a/src/game/lighting.c
++++ b/src/game/lighting.c
+@@ -24,6 +24,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include <stdlib.h>
+ #include <math.h>
+ 
++#include "../sdl/sdl.h"
++
+ #include "../game/lighting.h"
+ #include "../game/block.h"
+ #include "../game/game.h"
+@@ -73,10 +75,10 @@ void setuplightingtextures(void)
+     green=128.0f+vec[1]*127.0f;
+     blue=128.0f+vec[2]*127.0f;
+     alpha=255;
+-#ifndef MAC
++#if SDL_BYTEORDER != SDL_BIG_ENDIAN
+     texture[texturenum].rgba[0][count*128+count2]=(alpha<<24)+(blue<<16)+(green<<8)+red;
+ #endif
+-#ifdef MAC
++#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+     texture[texturenum].rgba[0][count*128+count2]=(red<<24)+(green<<16)+(blue<<8)+alpha;
+ #endif
+     }
+@@ -134,10 +136,10 @@ void setuplightingtextures(void)
+     //red&=(~31);
+     //green&=(~31);
+     //blue&=(~31);
+-#ifndef MAC
++#if SDL_BYTEORDER != SDL_BIG_ENDIAN
+     texture[texturenum].rgba[0][count*128+count2]=(alpha<<24)+(blue<<16)+(green<<8)+red;
+ #endif
+-#ifdef MAC
++#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+     texture[texturenum].rgba[0][count*128+count2]=(red<<24)+(green<<16)+(blue<<8)+alpha;
+ #endif
+     }
+diff --git a/src/game/mainmenu.c b/src/game/mainmenu.c
+index cd8238c..a31f9e2 100644
+--- a/src/game/mainmenu.c
++++ b/src/game/mainmenu.c
+@@ -83,7 +83,7 @@ void mainmenu(void)
+   resetmenuitems();
+ 
+   joymenunum=1;
+-  game.turbomode=1;
++  game.turbomode=(config.turbomode!=0);
+   game.numofplayers = 1;
+ 
+   while (!menuitem[0].active && !windowinfo.shutdown)
+@@ -119,7 +119,12 @@ void mainmenu(void)
+     checkmenuitems();
+ 
+     if (keyboard[SCAN_T] && !prevkeyboard[SCAN_T])
++      {
+       game.turbomode^=1;
++      // only the player's own choice is remembered, not when the game turns it on
++      config.turbomode=game.turbomode;
++      saveconfig();
++      }
+ 
+     updateogg();
+     checkmusic();
+@@ -479,6 +484,13 @@ void storyscreen(void)
+   int loaddelay;
+   int screennum;
+ 
++  // the freegish datapack has no story yet, only placeholders
++  if (!isfullscreenpicture("story1.png"))
++    {
++    resetmenuitems();
++    return;
++    }
++
+   loaddelay=0;
+   screennum=0;
+ 
+diff --git a/src/game/music.c b/src/game/music.c
+index dd32652..a404754 100644
+--- a/src/game/music.c
++++ b/src/game/music.c
+@@ -28,7 +28,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include <limits.h>
++
+ #include "../game/music.h"
++#include "../game/datapath.h"
+ #include "../game/config.h"
+ #include "../game/game.h"
+ #include "../game/options.h"
+@@ -135,9 +138,8 @@ void checkmusic(void)
+ 
+ void loadogg(int oggnum, char* filename){
+     FILE *fp;
+-    char filename_with_folder[256];
+-	sprintf(filename_with_folder, "%s/%s/music/%s", datapacks_folder, loaded_datapack, filename); // MAYBE: add ability to list several datapacks and try loading them one by one
+-	filename_with_folder[255] = 0; // safety first
++    char filename_with_folder[PATH_MAX];
++    datapath(filename_with_folder, "music", filename);
+ 
+     if ((fp=fopen(filename_with_folder,"rb"))!=NULL){
+         fseek(fp,0,SEEK_END);
+diff --git a/src/game/options.c b/src/game/options.c
+index c67c04f..053a7d8 100644
+--- a/src/game/options.c
++++ b/src/game/options.c
+@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../game/debug.h"
+ #include "../game/config.h"
++#include "../game/datapath.h"
+ #include "../game/options.h"
+ #include "../game/animation.h"
+ #include "../game/music.h"
+@@ -562,9 +563,7 @@ void optionsmenu(void){
+             menuitem[create_button].active = 0;
+         }
+         if (menuitem[datapack_picker].active || menuitem[loaded_datapack_item].active){
+-            char path[PATH_MAX];
+-            strcpy(path, datapacks_folder);
+-            listfiles(path,"*",known_datapacks,32,1);
++            listdatapacks(known_datapacks,32);
+             num_known_datapacks=0;
+             while (known_datapacks[num_known_datapacks][0]!=0)
+               num_known_datapacks++;
+@@ -583,6 +582,7 @@ void optionsmenu(void){
+         for (count = 0; count < num_known_datapacks; count++){
+             if (menuitem[loaded_datapack_item + count].active){
+                 strcpy(loaded_datapack, known_datapacks[count]);
++                datapack_picked = 1;
+                 picking_dataset = 0;
+                 menuitem[loaded_datapack_item + count].active = 0;
+                 load_datapack();
+@@ -748,9 +748,13 @@ void videooptionsmenu(void)
+       }
+ 
+     SDL_DisplayMode mode = { (windowinfo.bitsperpixel==32) ? SDL_PIXELFORMAT_RGB888 : SDL_PIXELFORMAT_RGB565, windowinfo.resolutionx, windowinfo.resolutiony, 0, 0 };
++#ifndef MAC
+     SDL_SetWindowDisplayMode(globalwindow, &mode);
++#endif
+     SDL_SetWindowSize(globalwindow, windowinfo.resolutionx, windowinfo.resolutiony);
+-    (windowinfo.fullscreen) ? SDL_SetWindowFullscreen(globalwindow, SDL_WINDOW_FULLSCREEN) : SDL_SetWindowFullscreen(globalwindow, 0);
++    SDL_SetWindowPosition(globalwindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
++    setfullscreen(windowinfo.fullscreen);
++    updateview();
+ 
+     for (count=0;count<2048;count++)
+       if (texture[count].sizex!=0)
+diff --git a/src/game/physics.c b/src/game/physics.c
+index 14ee521..3deb9dc 100644
+--- a/src/game/physics.c
++++ b/src/game/physics.c
+@@ -410,6 +410,8 @@ void objectcollisionobject(int objectnum)
+   float force[2];
+   float scale;
+   float friction;
++  float mindist;
++  int touchingobject=0;
+ 
+   if (object[objectnum].type==OBJ_TYPE_WHEEL)
+     for (count=0;count<object[objectnum].numofparticles;count++)
+@@ -483,6 +485,9 @@ void objectcollisionobject(int objectnum)
+           scaleaddvectors(object[objectnum].orientation[1],object[objectnum].orientation[1],normal,0.5f);
+           object[objectnum].numoforientations++;
+ 
++          if (object[objectnum].type==OBJ_TYPE_GISH && object[objectcount].type!=OBJ_TYPE_GISH)
++            touchingobject=1;
++
+           if (object[objectnum].type==OBJ_TYPE_GISH)
+           if (game.levelnum==29)
+           if (objectcount==38)
+@@ -608,67 +613,43 @@ void objectcollisionobject(int objectnum)
+       }
+     }
+ 
+-  if (level.gametype>=GAMETYPE_2FOOTBALL)
+-  for (objectcount=0;objectcount<numofobjects;objectcount++)
+-  if (object[objectcount].type==LVL_OBJ_TYPE_GISH)
++  /*
++  Gish's body collides with itself. The commercial 1.70 game does this in
++  every game type; the released source only did it (differently) in versus
++  games, so in the campaign he could be squashed flat or fold through himself.
++  */
++  if (object[objectnum].type==OBJ_TYPE_GISH)
+     {
+-    for (count=0;count<object[objectcount].numofparticles;count++)
++    if (level.gametype>=GAMETYPE_2FOOTBALL)
++      mindist=0.5f;
++    else if (touchingobject)
++      mindist=0.125f;
++    else
++      mindist=0.1875f;
++
++    for (count=0;count<object[objectnum].numofparticles;count++)
++    for (count2=-6;count2<=6;count2++)
+       {
+-      particlenum=object[objectcount].particle[count];
+-      part1=object[objectcount].particle[((count+4)&15)];
+-      part2=object[objectcount].particle[((count-4)&15)];
++      part1=object[objectnum].particle[count];
++      part2=object[objectnum].particle[(count+8+count2)&15];
+ 
+-      //for (count2=-6;count2<6;count2++)
++      subtractvectors(vec,particle[part1].position,particle[part2].position);
++      scale=vectorlength(vec);
++      if (scale<mindist)
+         {
+-        //part1=object[objectcount].particle[((count+8+count2)&15)];
+-        //part2=object[objectcount].particle[((count+8+count2+1)&15)];
+-
+-        normal[0]=particle[part2].position[1]-particle[part1].position[1];
+-        normal[1]=particle[part1].position[0]-particle[part2].position[0];
+-        normal[2]=0.0f;
+-        normalizevector(normal,normal);
+-        scaleaddvectors(vec,particle[particlenum].position,normal,1.0f);
+-        if (lineintersectline2(intersectpoint,normal,&scale,vec,particle[particlenum].position,particle[part1].position,particle[part2].position))
+-          {
+-          subtractvectors(vec,particle[part2].position,particle[part1].position);
+-          scale=vectorlength(vec);
+-          if (scale>0.00000001f)
+-            {
+-            subtractvectors(vec,particle[part1].position,intersectpoint);
+-            force[0]=vectorlength(vec)/scale;
+-            subtractvectors(vec,particle[part2].position,intersectpoint);
+-            force[1]=vectorlength(vec)/scale;
+-            }
+-          else
+-            {
+-            force[0]=0.5f;
+-            force[1]=0.5f;
+-            }
+-          if (force[0]>1.0f)
+-            force[0]=1.0f;
+-          if (force[1]>1.0f)
+-            force[1]=1.0f;
+-  
+-          physicstemp.bond[physicstemp.numofbonds].part1=part1;
+-          physicstemp.bond[physicstemp.numofbonds].part2=part2;
+-          physicstemp.bond[physicstemp.numofbonds].part3=particlenum;
+-          physicstemp.bond[physicstemp.numofbonds].type=4;
+-          subtractvectors(vec,particle[particlenum].position,intersectpoint);
+-          physicstemp.bond[physicstemp.numofbonds].length=vectorlength(vec);
+-  
+-          copyvector(physicstemp.bond[physicstemp.numofbonds].normal,normal);
+-          physicstemp.bond[physicstemp.numofbonds].cycles=0;
+-          physicstemp.bond[physicstemp.numofbonds].elasticity=0.5f;
+-          physicstemp.bond[physicstemp.numofbonds].friction=1.0f;
+-          physicstemp.bond[physicstemp.numofbonds].objectnum[0]=-1;
+-          physicstemp.bond[physicstemp.numofbonds].objectnum[1]=-1;
+-          physicstemp.bond[physicstemp.numofbonds].force[0]=force[1];
+-          physicstemp.bond[physicstemp.numofbonds].force[1]=force[0];
+-          physicstemp.bond[physicstemp.numofbonds].blocknum=0;
+-          physicstemp.bond[physicstemp.numofbonds].blockx=0;
+-          physicstemp.bond[physicstemp.numofbonds].blocky=0;
+-          physicstemp.numofbonds++;
+-          }
++        physicstemp.bond[physicstemp.numofbonds].part1=part1;
++        physicstemp.bond[physicstemp.numofbonds].part2=part2;
++        physicstemp.bond[physicstemp.numofbonds].type=6;
++        physicstemp.bond[physicstemp.numofbonds].length=mindist-scale;
++        normalizevector(physicstemp.bond[physicstemp.numofbonds].normal,vec);
++        physicstemp.bond[physicstemp.numofbonds].cycles=0;
++        physicstemp.bond[physicstemp.numofbonds].elasticity=0.125f;
++        physicstemp.bond[physicstemp.numofbonds].objectnum[0]=-1;
++        physicstemp.bond[physicstemp.numofbonds].objectnum[1]=-1;
++        physicstemp.bond[physicstemp.numofbonds].blocknum=0;
++        physicstemp.bond[physicstemp.numofbonds].blockx=0;
++        physicstemp.bond[physicstemp.numofbonds].blocky=0;
++        physicstemp.numofbonds++;
+         }
+       }
+     }
+@@ -898,6 +879,22 @@ void bondsimulation2(void)
+         addvectors2(particle[part3].velocity,particle[part3].velocity,vec);
+         addvectors2(physicstemp.bond[count2].forceapplied[1],physicstemp.bond[count2].forceapplied[1],vec);
+         }
++      if (physicstemp.bond[count2].type==6)
++        {
++        part1=physicstemp.bond[count2].part1;
++        part2=physicstemp.bond[count2].part2;
++
++        scalevector2(vec,physicstemp.bond[count2].normal,physicstemp.bond[count2].length*physicstemp.bond[count2].elasticity);
++        scaleaddvectors2(vec,vec,physicstemp.bond[count2].normal,-0.25f*dotproduct(particle[part1].prevvelocity,physicstemp.bond[count2].normal));
++        scaleaddvectors2(vec,vec,physicstemp.bond[count2].normal,0.25f*dotproduct(particle[part2].prevvelocity,physicstemp.bond[count2].normal));
++
++        veclength=1.0f/(particle[part1].mass+particle[part2].mass);
++        force[0]=veclength*particle[part2].mass;
++        force[1]=veclength*particle[part1].mass;
++
++        scaleaddvectors2(particle[part1].velocity,particle[part1].velocity,vec,0.25f*force[0]);
++        scaleaddvectors2(particle[part2].velocity,particle[part2].velocity,vec,-0.25f*force[1]);
++        }
+       }
+     }
+ 
+diff --git a/src/game/render.c b/src/game/render.c
+index e32b1dc..8e13ff2 100644
+--- a/src/game/render.c
++++ b/src/game/render.c
+@@ -571,6 +571,7 @@ void renderplayervertices(){
+ void renderobjectinvisible(int objectnum)
+   {
+   int count,count2;
++  int copysize;
+   float vec[3],vec2[3];
+   float windowsize;
+ 
+@@ -580,21 +581,23 @@ void renderobjectinvisible(int objectnum)
+   vec[1]=object[objectrender[objectnum].objectnum].position[1]-view.position[1];
+   vec[0]/=10.0f;
+   vec[1]/=10.0f;
+-  count2=(windowinfo.resolutionx>>1)+vec[0]*(windowinfo.resolutionx>>1);
+-  count=(windowinfo.resolutiony>>1)+vec[1]*(windowinfo.resolutionx>>1);
+-  count2-=64;
+-  count-=64;
++  // as much of the picture as 128 pixels are at 800x600
++  copysize=windowinfo.viewwidth*128/800;
++  count2=(windowinfo.viewwidth>>1)+vec[0]*(windowinfo.viewwidth>>1);
++  count=(windowinfo.viewheight>>1)+vec[1]*(windowinfo.viewwidth>>1);
++  count2-=copysize>>1;
++  count-=copysize>>1;
+   if (count2<0)
+     count2=0;
+   if (count<0)
+     count=0;
+-  if (count2>windowinfo.resolutionx-128)
+-    count2=windowinfo.resolutionx-128;
+-  if (count>windowinfo.resolutiony-128)
+-    count=windowinfo.resolutiony-128;
++  if (count2>windowinfo.viewwidth-copysize)
++    count2=windowinfo.viewwidth-copysize;
++  if (count>windowinfo.viewheight-copysize)
++    count=windowinfo.viewheight-copysize;
+ 
+   glBindTexture(GL_TEXTURE_2D,texture[331].glname);
+-  glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,count2,count,128,128,0);
++  glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,windowinfo.viewx+count2,windowinfo.viewy+count,copysize,copysize,0);
+ 
+   glBlendFunc(GL_ONE,GL_ZERO);
+ 
+diff --git a/src/input/mouse.c b/src/input/mouse.c
+index f0b1b71..457d4ac 100644
+--- a/src/input/mouse.c
++++ b/src/input/mouse.c
+@@ -27,19 +27,29 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../input/mouse.h"
+ #include "../sdl/event.h"
++#include "../sdl/video.h"
+ 
+ _mouse mouse, prevmouse;
+ 
+ void checkmouse(void)
+   {
+   Uint8 buttons;
++  int sizex,sizey,pixelsx,pixelsy;
+ 
+   memcpy(&prevmouse,&mouse,sizeof(mouse));
+   //buttons=SDL_GetRelativeMouseState(&mouse.xdif,&mouse.ydif); 
+   //SDL_PumpEvents();
+   buttons=SDL_GetMouseState(&mouse.x,&mouse.y); 
+-  mouse.x=mouse.x*640/windowinfo.resolutionx;
+-  mouse.y=mouse.y*480/windowinfo.resolutiony;
++  // from the window's points to its pixels, then to the 640x480 menus
++  SDL_GetWindowSize(globalwindow,&sizex,&sizey);
++  SDL_GL_GetDrawableSize(globalwindow,&pixelsx,&pixelsy);
++  if (sizex>0 && sizey>0 && windowinfo.viewwidth>0 && windowinfo.viewheight>0)
++    {
++    mouse.x=(mouse.x*pixelsx/sizex-windowinfo.viewx)*640/windowinfo.viewwidth;
++    mouse.y=(mouse.y*pixelsy/sizey-windowinfo.viewy)*480/windowinfo.viewheight;
++    }
++  mouse.x=SDL_clamp(mouse.x,0,639);
++  mouse.y=SDL_clamp(mouse.y,0,479);
+ 
+   mouse.xdif=mouse.x-prevmouse.x;
+   mouse.ydif=mouse.y-prevmouse.y;
+diff --git a/src/main.c b/src/main.c
+index 6e5324f..e9f3434 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "audio/audio.h"
+ #include "game/config.h"
++#include "game/datapath.h"
+ #include "game/high.h"
+ #include "game/mainmenu.h"
+ #include "game/player.h"
+@@ -59,6 +60,7 @@ int main (int argc,char *argv[])
+   loadconfig();
+   printf("Config loaded\n");
+   fflush(stdout);
++  setupdatapacks();
+   loadscores();
+   printf("Scores loaded\n");
+   fflush(stdout);
+@@ -76,6 +78,12 @@ int main (int argc,char *argv[])
+     return 1;
+     }
+ 
++  if (!datapackmessage())
++    {
++    SDL_Quit();
++    return 0;
++    }
++
+   int display_count = 0, display_index = 0, mode_index = 0;
+   SDL_DisplayMode mode = { SDL_PIXELFORMAT_UNKNOWN, 0, 0, 0, 0 };
+ 
+@@ -137,8 +145,12 @@ int main (int argc,char *argv[])
+ 
+   globalwindow = SDL_CreateWindow("Gish", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                   windowinfo.resolutionx, windowinfo.resolutiony,
++#ifdef MAC // leave the display's mode alone, and use all the pixels of Retina ones
++                                  (windowinfo.fullscreen) ? SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI);
++#else
+                                   (windowinfo.fullscreen) ? SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN : SDL_WINDOW_OPENGL);
+   SDL_SetWindowDisplayMode(globalwindow, &mode);
++#endif
+ 
+   if(globalwindow == NULL)
+   {
+@@ -146,11 +158,14 @@ int main (int argc,char *argv[])
+   return 1;
+   }
+ 
++#ifndef MAC // it would replace the app's icon in the Dock
+   windowicon = SDL_LoadBMP("freegish.bmp");
+   SDL_SetColorKey(windowicon, SDL_TRUE, SDL_MapRGB(windowicon->format, 255, 255, 255));
+   SDL_SetWindowIcon(globalwindow, windowicon);
++#endif
+ 
+   glcontext = SDL_GL_CreateContext(globalwindow);
++  updateview();
+ 
+   loadglextentions();
+ 
+diff --git a/src/sdl/event.c b/src/sdl/event.c
+index df7d505..cf04ae1 100644
+--- a/src/sdl/event.c
++++ b/src/sdl/event.c
+@@ -25,14 +25,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../sdl/event.h"
+ #include "../game/game.h"
+-#include "../video/texture.h"
+ #include "../sdl/video.h"
+ 
+ _windowinfo windowinfo;
+ 
+ void checksystemmessages(void)
+   {
+-  int count;
+   SDL_Event event;
+ 
+   if (windowinfo.minimized)
+@@ -44,22 +42,17 @@ void checksystemmessages(void)
+       {
+       if (event.window.event == SDL_WINDOWEVENT_RESTORED)
+         {
+-          SDL_DisplayMode mode = { (windowinfo.bitsperpixel==32) ? SDL_PIXELFORMAT_RGB888 : SDL_PIXELFORMAT_RGB565, windowinfo.resolutionx, windowinfo.resolutiony, 0, 0 };
+-          SDL_SetWindowDisplayMode(globalwindow, &mode);
+-          SDL_SetWindowSize(globalwindow, windowinfo.resolutionx, windowinfo.resolutiony);
+-          (windowinfo.fullscreen) ? SDL_SetWindowFullscreen(globalwindow, SDL_WINDOW_FULLSCREEN) : SDL_SetWindowFullscreen(globalwindow, 0);
+-          for (count=0;count<2048;count++)
+-            if (texture[count].sizex!=0)
+-              setuptexture(count);
+-
+           windowinfo.minimized=0;
+         }
+-      if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+-          if(!game.exit)
+-            game.pause=1;
+-          windowinfo.minimized=1;
++      if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
++        if (!game.exit)
++          game.pause=1;
++      if (event.window.event == SDL_WINDOWEVENT_MINIMIZED)
++        windowinfo.minimized=1;
+       }
+     if (event.type==SDL_QUIT)
+       windowinfo.shutdown=1;
+     }
++
++  updateview();
+   }
+diff --git a/src/sdl/event.h b/src/sdl/event.h
+index d55b4fb..eccbe56 100644
+--- a/src/sdl/event.h
++++ b/src/sdl/event.h
+@@ -26,6 +26,10 @@ void checksystemmessages(void);
+ typedef struct {
+   int resolutionx;
+   int resolutiony;
++  int viewx; // the 4:3 picture in the window, in pixels
++  int viewy;
++  int viewwidth;
++  int viewheight;
+   int redbits;
+   int greenbits;
+   int bluebits;
+diff --git a/src/sdl/file.c b/src/sdl/file.c
+index 7677dcc..6e2fc79 100644
+--- a/src/sdl/file.c
++++ b/src/sdl/file.c
+@@ -157,7 +157,8 @@ void listfiles(char *path,char *filespec,char filelist[][32],int maxfiles,int di
+ 
+   filelist[count][0]=0;
+ 
+-  closedir(dfd);
++  if (dfd!=NULL)
++    closedir(dfd);
+ 
+   qsort(filelist,count,32,comparestrings);
+ #endif
+diff --git a/src/sdl/video.c b/src/sdl/video.c
+index 216a0fd..eb9b384 100644
+--- a/src/sdl/video.c
++++ b/src/sdl/video.c
+@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ #include "../config.h"
+ 
++#include "../sdl/event.h"
+ #include "../sdl/video.h"
+ 
+ int numofsdlvideomodes;
+@@ -30,6 +31,37 @@ SDL_Window *globalwindow = NULL;
+ SDL_GLContext *glcontext = NULL;
+ SDL_Surface *windowicon = NULL;
+ 
++#ifdef MAC
++// The display's mode is never changed, so these are sizes for the window: the
++// 4:3 ones that fit on the display, and the one in the settings.
++void listvideomodes(void)
++  {
++  static const int widths[]={640,800,1024,1280,1600,1920,2560};
++  SDL_Rect bounds={0,0,0,0};
++  int count,sizex,sizey;
++  int found=0;
++
++  SDL_GetDisplayUsableBounds(0,&bounds);
++
++  numofsdlvideomodes=0;
++  for (count=0;count<=7;count++)
++    {
++    sizex=count<7 ? widths[count] : windowinfo.resolutionx;
++    sizey=count<7 ? sizex*3/4 : windowinfo.resolutiony;
++    if (count<7 && sizex>800 && (sizex>bounds.w || sizey+32>bounds.h))
++      continue;
++    if (count==7 && found)
++      break;
++    if (sizex==windowinfo.resolutionx && sizey==windowinfo.resolutiony)
++      found=1;
++
++    sdlvideomode[numofsdlvideomodes].resolutionx=sizex;
++    sdlvideomode[numofsdlvideomodes].resolutiony=sizey;
++    sdlvideomode[numofsdlvideomodes].bitsperpixel=32;
++    numofsdlvideomodes++;
++    }
++  }
++#else
+ void listvideomodes(void)
+   {
+     // https://wiki.libsdl.org/SDL_DisplayMode
+@@ -89,6 +121,37 @@ void listvideomodes(void)
+     }
+   }
+ 
++#endif
++
++// fit the 4:3 picture in the window, which has more pixels than points on a
++// Retina display
++void updateview(void)
++  {
++  int sizex,sizey;
++
++  SDL_GL_GetDrawableSize(globalwindow,&sizex,&sizey);
++  if (sizex<=0 || sizey<=0)
++    return;
++
++  windowinfo.viewwidth=sizex;
++  windowinfo.viewheight=sizey;
++  if (sizex*3>sizey*4)
++    windowinfo.viewwidth=sizey*4/3;
++  else
++    windowinfo.viewheight=sizex*3/4;
++  windowinfo.viewx=(sizex-windowinfo.viewwidth)/2;
++  windowinfo.viewy=(sizey-windowinfo.viewheight)/2;
++  }
++
++void setfullscreen(int fullscreen)
++  {
++#ifdef MAC
++  SDL_SetWindowFullscreen(globalwindow,fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
++#else
++  SDL_SetWindowFullscreen(globalwindow,fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
++#endif
++  }
++
+ void shutdownvideo(void)
+   {
+   if (globalwindow!=NULL)
+diff --git a/src/sdl/video.h b/src/sdl/video.h
+index b299216..d0255c6 100644
+--- a/src/sdl/video.h
++++ b/src/sdl/video.h
+@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include "../sdl/video.h"
+ 
+ void listvideomodes(void);
++void updateview(void);
++void setfullscreen(int fullscreen);
+ void shutdownvideo(void);
+ 
+ typedef struct
+diff --git a/src/video/glfunc.c b/src/video/glfunc.c
+index f2dc408..10282b2 100644
+--- a/src/video/glfunc.c
++++ b/src/video/glfunc.c
+@@ -40,10 +40,10 @@ void setupperspectiveviewport(int viewportx,int viewporty,int viewportwidth,int
+   heightwidthratio=(float)viewportheight/(float)viewportwidth;
+ 
+   viewporty=font.sizey-(viewporty+viewportheight);
+-  viewportx=viewportx*windowinfo.resolutionx/font.sizex;
+-  viewportwidth=viewportwidth*windowinfo.resolutionx/font.sizex;
+-  viewporty=viewporty*windowinfo.resolutiony/font.sizey;
+-  viewportheight=viewportheight*windowinfo.resolutiony/font.sizey;
++  viewportx=windowinfo.viewx+viewportx*windowinfo.viewwidth/font.sizex;
++  viewportwidth=viewportwidth*windowinfo.viewwidth/font.sizex;
++  viewporty=windowinfo.viewy+viewporty*windowinfo.viewheight/font.sizey;
++  viewportheight=viewportheight*windowinfo.viewheight/font.sizey;
+   glViewport(viewportx,viewporty,viewportwidth,viewportheight);
+ 
+   glMatrixMode(GL_PROJECTION);
+@@ -60,10 +60,10 @@ void setupperspectiveviewport(int viewportx,int viewporty,int viewportwidth,int
+ void setuporthoviewport(int viewportx,int viewporty,int viewportwidth,int viewportheight,float width,float height,float length)
+   {
+   viewporty=font.sizey-(viewporty+viewportheight);
+-  viewportx=viewportx*windowinfo.resolutionx/font.sizex;
+-  viewportwidth=viewportwidth*windowinfo.resolutionx/font.sizex;
+-  viewporty=viewporty*windowinfo.resolutiony/font.sizey;
+-  viewportheight=viewportheight*windowinfo.resolutiony/font.sizey;
++  viewportx=windowinfo.viewx+viewportx*windowinfo.viewwidth/font.sizex;
++  viewportwidth=viewportwidth*windowinfo.viewwidth/font.sizex;
++  viewporty=windowinfo.viewy+viewporty*windowinfo.viewheight/font.sizey;
++  viewportheight=viewportheight*windowinfo.viewheight/font.sizey;
+   glViewport(viewportx,viewporty,viewportwidth,viewportheight);
+ 
+   glMatrixMode(GL_PROJECTION);
+diff --git a/src/video/text.c b/src/video/text.c
+index 0b7b564..065a709 100644
+--- a/src/video/text.c
++++ b/src/video/text.c
+@@ -258,7 +258,7 @@ void setuptextdisplay(void)
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+ 
+-  glViewport(0,0,windowinfo.resolutionx,windowinfo.resolutiony);
++  glViewport(windowinfo.viewx,windowinfo.viewy,windowinfo.viewwidth,windowinfo.viewheight);
+ 
+   glMatrixMode(GL_PROJECTION);
+   glLoadIdentity();
+diff --git a/src/video/texture.c b/src/video/texture.c
+index 2c78424..35f4b24 100644
+--- a/src/video/texture.c
++++ b/src/video/texture.c
+@@ -32,10 +32,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include <string.h>
+ #include <png.h>
+ #include <assert.h>
++#include <limits.h>
+ 
+ #include "../video/texture.h"
+ #include "../video/text.h" // just for drawing Loading... centered when loading all textures
+ #include "../game/animation.h"
++#include "../game/datapath.h"
+ #include "../game/english.h" // just for drawing Loading... when loading all textures
+ #include "../game/options.h"
+ #include "../game/mainmenu.h"
+@@ -279,9 +281,8 @@ int loadtexturefile(const char *filename, unsigned int **rgba, int *width, int *
+ {
+ 	int result = -1;
+ 
+-	char filename_with_folder[256];
+-	sprintf(filename_with_folder, "%s/%s/texture/%s", datapacks_folder, loaded_datapack, filename); // MAYBE: add ability to list several datapacks and try loading them one by one
+-	filename_with_folder[255] = 0; // safety first
++	char filename_with_folder[PATH_MAX];
++	datapath(filename_with_folder, "texture", filename);
+ 
+ 	char *newfilename = strdup(filename_with_folder);
+ 	char *extension = getextension(newfilename);
+@@ -351,6 +352,12 @@ int loadtexture(int texturenum,const char *filename,int mipmap,int wraps,int wra
+ 
+ 	result = loadtexturefile(filename, &(texture[texturenum].rgba[0]), &(texture[texturenum].sizex), &(texture[texturenum].sizey));
+ 
++	// pictures the freegish datapack doesn't have yet are a single magenta pixel:
++	// show nothing instead of a magenta square (except for the tiles of levels)
++	if (result==0 && texture[texturenum].sizex==1 && texture[texturenum].sizey==1)
++	if (texture[texturenum].rgba[0][0]==0xFFFF00FFu && strstr(filename,"text0")==NULL)
++		texture[texturenum].rgba[0][0]=0;
++
+ 	texture[texturenum].mipmaplevels=1;
+ 	texture[texturenum].format=GL_RGBA;
+ 	texture[texturenum].alphamap=1;
+@@ -371,6 +378,19 @@ int loadtexture(int texturenum,const char *filename,int mipmap,int wraps,int wra
+ 
+ 	return result;
+ }
++
++// whether a picture that should fill the screen is there, and not a small placeholder
++int isfullscreenpicture(const char *filename)
++{
++	unsigned int *rgba=NULL;
++	int width=0,height=0;
++
++	if (loadtexturefile(filename,&rgba,&width,&height)!=0)
++		return 0;
++	free(rgba);
++	return width>=640 && height>=480;
++}
++
+ void loadtexturepartial(int texturenum,const char *filename,int startx,int starty,int sizex,int sizey)
+ {
+ 	int result;
+diff --git a/src/video/texture.h b/src/video/texture.h
+index d1ad88b..aa797f6 100644
+--- a/src/video/texture.h
++++ b/src/video/texture.h
+@@ -27,6 +27,7 @@ int loadtexturepng(const char *filename, unsigned int **rgba, int *width, int *h
+ int loadtexturetga(const char *filename, unsigned int **rgba, int *width, int *height);
+ int loadtexture(int texturenum,const char *filename,int mipmap,int wraps,int wrapt,int magfilter,int minfilter);
+ void loadtexturepartial(int texturenum,const char *filename,int startx,int starty,int sizex,int sizey);
++int isfullscreenpicture(const char *filename);
+ void generatemipmap(int texturenum);
+ void setuptexture(int texturenum);
+ int texturecmp(int texturenum1, int texturenum2);

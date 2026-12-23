@@ -1,0 +1,156 @@
+diff --git a/source/client/CMakeLists.txt b/source/client/CMakeLists.txt
+index 19c68424..f98f2c54 100644
+--- a/source/client/CMakeLists.txt
++++ b/source/client/CMakeLists.txt
+@@ -238,13 +238,22 @@ if (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+         cp -r ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/libs/ ${BUNDLE_PATH}/Resources/libs/ &&
+         cp -r ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/test/*[^.dSYM] ${BUNDLE_PATH}/MacOS/ | true &&
+         cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/${QFUSION_SERVER_NAME} ${BUNDLE_PATH}/MacOS/ &&
+-        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/wf_steam${CMAKE_EXECUTABLE_SUFFIX} ${BUNDLE_PATH}/Resources/ &&
+-        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/crashpad_handler${CMAKE_EXECUTABLE_SUFFIX} ${BUNDLE_PATH}/Resources/ &&
+         cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/${QFUSION_TVSERVER_NAME} ${BUNDLE_PATH}/MacOS/ &&
+-        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/libsteam_api.dylib ${BUNDLE_PATH}/Resources/ &&
+-        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/commit.txt ${BUNDLE_PATH}/MacOS/ &&
+-        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/steam_appid.txt ${BUNDLE_PATH}/Resources/
++        cp ${CMAKE_BINARY_DIR}/warfork-qfusion/commit.txt ${BUNDLE_PATH}/MacOS/
+     )
++    # MSP: the Steam and Crashpad files are only there when they're built
++    if (BUILD_STEAMLIB)
++        list(APPEND POST_BUILD_CMDS &&
++            cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/wf_steam${CMAKE_EXECUTABLE_SUFFIX} ${BUNDLE_PATH}/Resources/ &&
++            cp ${CMAKE_BINARY_DIR}/warfork-qfusion/libsteam_api.dylib ${BUNDLE_PATH}/Resources/ &&
++            cp ${CMAKE_BINARY_DIR}/warfork-qfusion/steam_appid.txt ${BUNDLE_PATH}/Resources/
++        )
++    endif()
++    if (USE_CRASHPAD)
++        list(APPEND POST_BUILD_CMDS &&
++            cp ${CMAKE_BINARY_DIR}/warfork-qfusion/$(CONFIGURATION)/crashpad_handler${CMAKE_EXECUTABLE_SUFFIX} ${BUNDLE_PATH}/Resources/
++        )
++    endif()
+         
+     add_custom_command(TARGET ${QFUSION_CLIENT_NAME} POST_BUILD COMMAND ${POST_BUILD_CMDS})
+ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+diff --git a/source/sdl/sdl_lib.c b/source/sdl/sdl_lib.c
+index ddf952e4..26a670b5 100644
+--- a/source/sdl/sdl_lib.c
++++ b/source/sdl/sdl_lib.c
+@@ -31,11 +31,35 @@ const char *Sys_Library_GetGameLibPath( const char *name, int64_t time, int rand
+ 	return tempname;
+ }
+ 
++#ifdef __APPLE__
++#include <limits.h>
++#include <stdlib.h>
++
++/*
++* Sys_Library_AbsolutePath
++*
++* MSP: the hardened runtime refuses to dlopen relative paths such as
++* ./libs/libangelwrap_mac.dylib (relative to the Resources folder the engine
++* starts in), so make them absolute
++*/
++static const char *Sys_Library_AbsolutePath( const char *name )
++{
++	static char path[PATH_MAX];
++
++	if( name && name[0] != '/' && realpath( name, path ) )
++		return path;
++	return name;
++}
++#endif
++
+ /*
+ * Sys_Library_Open
+ */
+ void *Sys_Library_Open( const char *name )
+ {
++#ifdef __APPLE__
++	name = Sys_Library_AbsolutePath( name );
++#endif
+ 	return SDL_LoadObject( name );
+ }
+ 
+diff --git a/source/unix/unix_lib.c b/source/unix/unix_lib.c
+index 20d50dba..6f4937b4 100644
+--- a/source/unix/unix_lib.c
++++ b/source/unix/unix_lib.c
+@@ -55,11 +55,35 @@ const char *Sys_Library_GetGameLibPath( const char *name, int64_t time, int rand
+ 	return tempname;
+ }
+ 
++#ifdef __APPLE__
++#include <limits.h>
++#include <stdlib.h>
++
++/*
++* Sys_Library_AbsolutePath
++*
++* MSP: the hardened runtime refuses to dlopen relative paths such as
++* ./libs/libangelwrap_mac.dylib (relative to the Resources folder the engine
++* starts in), so make them absolute
++*/
++static const char *Sys_Library_AbsolutePath( const char *name )
++{
++	static char path[PATH_MAX];
++
++	if( name && name[0] != '/' && realpath( name, path ) )
++		return path;
++	return name;
++}
++#endif
++
+ /*
+ * Sys_Library_Open
+ */
+ void *Sys_Library_Open( const char *name )
+ {
++#ifdef __APPLE__
++	name = Sys_Library_AbsolutePath( name );
++#endif
+ 	return dlopen( name, RTLD_NOW );
+ }
+ 
+diff --git a/source/unix/unix_sys.c b/source/unix/unix_sys.c
+index 7b4bd6df..f5efcab2 100644
+--- a/source/unix/unix_sys.c
++++ b/source/unix/unix_sys.c
+@@ -21,6 +21,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ which defines HAVE_STRCASECMP if SDL.h isn't called first, causing a bunch of warnings
+ FIXME:  This will be remidied once a native Mac port is complete
+ */
++#if defined ( __APPLE__ ) && defined ( DEDICATED_ONLY )
++#include <mach-o/dyld.h>
++#include <sys/stat.h>
++#endif
+ #if defined ( __APPLE__ ) && !defined ( DEDICATED_ONLY )
+ #include <SDL.h>
+ #include <CoreFoundation/CoreFoundation.h>
+@@ -318,6 +322,28 @@ int main( int argc, char **argv )
+ 	chdir(resourcesPath);
+ 	
+ 	SDL_Init( SDL_INIT_VIDEO );
++#elif defined ( __APPLE__ ) && defined ( DEDICATED_ONLY )
++	// MSP: like the client, start in the app bundle's Resources folder when
++	// the server runs from Contents/MacOS, so it finds basewf and libs
++	{
++		char exePath[PATH_MAX], realExePath[PATH_MAX], resourcesPath[PATH_MAX + 32];
++		uint32_t exePathSize = sizeof( exePath );
++		struct stat st;
++
++		if( !_NSGetExecutablePath( exePath, &exePathSize ) && realpath( exePath, realExePath ) ) {
++			char *slash = strrchr( realExePath, '/' );
++			if( slash ) {
++				*slash = '\0';
++				snprintf( resourcesPath, sizeof( resourcesPath ), "%s/../Resources", realExePath );
++				if( strlen( realExePath ) > 15 && !strcmp( realExePath + strlen( realExePath ) - 15, "/Contents/MacOS" ) ) {
++					char basewfPath[PATH_MAX + 48];
++					snprintf( basewfPath, sizeof( basewfPath ), "%s/basewf", resourcesPath );
++					if( !stat( basewfPath, &st ) && S_ISDIR( st.st_mode ) )
++						chdir( resourcesPath );
++				}
++			}
++		}
++	}
+ #endif
+ 
+ 	Qcommon_Init( argc, argv );
