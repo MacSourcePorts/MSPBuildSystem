@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "NVForever-*.dmg",
+        "sourcePortStub": "nvforever",
+        "buildType": 1
+    }
+]

@@ -1,15 +1,15 @@
 # Disk cleanup after a build, added to every project by master.cfg so the
 # projects/*.py files don't each have to.
 #
-# After a successful build (or one skipped for having nothing new), on the
-# publish machine only:
+# After a successful build (or one skipped for having nothing new), on every
+# machine (the test VM is short of space too):
 #   - the source checkout(s) are deleted. The Git steps all use
 #     method='clobber', so the next build would start by deleting them anyway.
 #   - old MSPBuildSystem/<project>/release-* folders are deleted, keeping the
 #     newest KEEP_RELEASES of each app -- see common/prune_releases.py.
 #
-# A failed build keeps its checkout to look at, until the next build. Other
-# machines (the test VM) keep everything: their checkouts get worked in.
+# A failed build keeps its checkout to look at, until the next build. Builds
+# run by hand, outside Buildbot, don't clean up.
 #
 # The folders come from the workdirs of the project's own steps, so a new
 # project needs nothing extra. These steps have to be the last ones, as the
@@ -18,7 +18,6 @@
 import os
 from collections import Counter
 from buildbot.plugins import steps, util
-from projects.version_guard import is_publish_machine
 
 CHECKOUTS_ROOT = os.path.expanduser("~/Documents/GitHub/MacSourcePorts")
 MSP_FOLDER = "MSPBuildSystem"
@@ -49,7 +48,7 @@ def project_folders(factory):
 def _should_clean_up(step):
     # build.results is the worst result so far; a step can fail without
     # halting the build, and then the checkout is worth keeping
-    return is_publish_machine() and step.build.results in (util.SUCCESS, util.WARNINGS)
+    return step.build.results in (util.SUCCESS, util.WARNINGS)
 
 
 def _cleanup_step(**kwargs):

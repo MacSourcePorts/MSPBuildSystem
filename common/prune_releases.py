@@ -4,7 +4,7 @@ prune_releases.py -- delete old release-* folders, keeping the newest few.
 
 package_dmg.sh copies every build's app and DMG to
 MSPBuildSystem/<project>/release-<version>..., and nothing else removes them.
-Buildbot runs this after each successful build on the publish machine (see
+Buildbot runs this after each successful build (see
 buildbot/buildmaster/projects/disk_cleanup.py); to use it by hand, from the
 MSPBuildSystem folder:
 

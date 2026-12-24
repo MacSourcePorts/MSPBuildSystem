@@ -1,0 +1,157 @@
+diff --git a/engine/nvforever/Cargo.toml b/engine/nvforever/Cargo.toml
+index c2896fb2f..2294ca7ca 100644
+--- a/engine/nvforever/Cargo.toml
++++ b/engine/nvforever/Cargo.toml
+@@ -164,6 +164,8 @@ libc = "0.2"
+ # (MIT/Apache-2.0).
+ libc = "0.2"
+ core-foundation-sys = "0.8"
++# MSP: the first-start dialogs that ask for the game's folder (setup.rs).
++rfd = { version = "0.15", default-features = false }
+ 
+ [target.'cfg(target_os = "android")'.dependencies]
+ bevy = { workspace = true, features = ["android-native-activity"] }
+diff --git a/engine/nvforever/build.rs b/engine/nvforever/build.rs
+index fe395f3f6..ea39891eb 100644
+--- a/engine/nvforever/build.rs
++++ b/engine/nvforever/build.rs
+@@ -83,6 +83,10 @@ fn apple_cfgs() {
+     if os == "macos" || os == "ios" {
+         println!("cargo::rustc-cfg=apple_metal");
+     }
++    // MSP: MetalFX came with macOS 13; linked weakly, the game starts on older ones too.
++    if os == "macos" {
++        println!("cargo::rustc-link-arg-bins=-Wl,-weak_framework,MetalFX");
++    }
+     if os == "ios" && abi != "macabi" {
+         println!("cargo::rustc-cfg=uikit");
+     }
+diff --git a/engine/nvforever/src/fsr.rs b/engine/nvforever/src/fsr.rs
+index a38529d2d..c77530411 100644
+--- a/engine/nvforever/src/fsr.rs
++++ b/engine/nvforever/src/fsr.rs
+@@ -174,6 +174,15 @@ fn metal_msl_3_2() -> bool {
+     false
+ }
+ 
++/// MSP: whether this system has the MetalFX framework (macOS 13, iOS 16); without it FSR
++/// stands in, and its classes must not be asked for.
++fn metalfx_in_system() -> bool {
++    #[cfg(apple_metal)]
++    return objc2::available!(macos = 13.0, ios = 16.0);
++    #[cfg(not(apple_metal))]
++    false
++}
++
+ impl Plugin for FsrPlugin {
+     fn build(&self, app: &mut App) {
+         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+@@ -243,7 +252,7 @@ impl Plugin for FsrPlugin {
+         }
+         app.insert_resource(FsrSupport(supported));
+         app.insert_resource(FsrPortSupport(port));
+-        app.insert_resource(MetalFxSupport(cfg!(apple_metal) && metal));
++        app.insert_resource(MetalFxSupport(cfg!(apple_metal) && metal && metalfx_in_system()));
+         if !supported {
+             info!("FSR 3.1 unavailable: Vulkan native SPIR-V and the required storage/filterable texture formats are needed; using native rendering");
+         }
+diff --git a/engine/nvforever/src/setup.rs b/engine/nvforever/src/setup.rs
+index 8708ca550..659cd21c3 100644
+--- a/engine/nvforever/src/setup.rs
++++ b/engine/nvforever/src/setup.rs
+@@ -167,9 +167,33 @@ pub fn game_install(cli: Option<&Path>, benchmark: bool, tell: &dyn Fn(&str)) ->
+             }
+         }
+     }
++    // MSP: the game's folder in a usual place on a Mac, so it needs no choosing. It is not
++    // stored: the folder may be moved, and a folder the player chose comes first.
++    #[cfg(target_os = "macos")]
++    for dir in usual_folders() {
++        match validate(&dir, &home) {
++            Ok(g) => {
++                eprintln!("setup: game folder found at {}", g.root.display());
++                return Ok(g);
++            }
++            Err(e) => {
++                problem.get_or_insert(e);
++            }
++        }
++    }
+     let game = ask(&home, problem)?;
+     Config { game_dir: Some(game.root.clone()), ..cfg }.save(&home, Some(&game)).map_err(|e| e.to_string())?;
+     eprintln!("setup: game folder {} stored in {}", game.root.display(), home.config_file().display());
++    // MSP: the dialog started AppKit, and winit never shows its window in an application it
++    // did not start itself: the program starts over in the same process, the folder now known.
++    #[cfg(target_os = "macos")]
++    {
++        use std::os::unix::process::CommandExt;
++        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++        let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
++        return Err(format!("NVForever could not start over with the chosen folder ({error}); start it again"));
++    }
++    #[cfg(not(target_os = "macos"))]
+     Ok(game)
+ }
+ 
+@@ -269,6 +293,43 @@ const INTRO: &str = "Welcome to NVForever.\n\n\
+     for example\nF:\\SteamLibrary\\steamapps\\common\\Fallout New Vegas\n\n\
+     It is remembered for later starts.";
+ 
++#[cfg(target_os = "macos")]
++const INTRO: &str = "Welcome to NVForever.\n\n\
++    NVForever runs on your own copy of Fallout: New Vegas (the Windows version) and only reads \
++    its files; it never changes the game's folder.\n\n\
++    Choose the game's folder next: the one that holds FalloutNV.exe and the Data folder. \
++    It is remembered for later starts.\n\n\
++    Or copy that folder's contents to\n~/Library/Application Support/FalloutNewVegas\n\
++    and it is found without asking.";
++
++/// MSP: where the game may be on a Mac, the ones that exist: Application Support's
++/// FalloutNewVegas, Steam's default library (its Windows files, from SteamCMD) and the
++/// Steam and GOG folders of CrossOver's bottles.
++#[cfg(target_os = "macos")]
++fn usual_folders() -> Vec<PathBuf> {
++    let Some(support) = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support")) else {
++        return Vec::new();
++    };
++    let mut dirs = vec![support.join("FalloutNewVegas"), support.join("Steam/steamapps/common/Fallout New Vegas")];
++    let mut bottles: Vec<PathBuf> = std::fs::read_dir(support.join("CrossOver/Bottles"))
++        .map(|d| d.flatten().map(|e| e.path().join("drive_c")).collect())
++        .unwrap_or_default();
++    bottles.sort();
++    for c in bottles {
++        dirs.push(c.join("Program Files (x86)/Steam/steamapps/common/Fallout New Vegas"));
++        dirs.push(c.join("GOG Games/Fallout New Vegas"));
++    }
++    // An empty folder is one the player has yet to fill, not a broken install.
++    dirs.retain(|d| std::fs::read_dir(d).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != ".DS_Store"))));
++    dirs
++}
++
++/// The folder dialog opens where the system last left it.
++#[cfg(target_os = "macos")]
++fn likely_start() -> Option<PathBuf> {
++    None
++}
++
+ /// Usual places of the game, to open the folder dialog at [our choice: Steam's default
+ /// library and GOG's default folder].
+ #[cfg(windows)]
+@@ -285,7 +346,7 @@ fn likely_start() -> Option<std::path::PathBuf> {
+ 
+ /// Ask for the game's folder in the system's dialogs until it can be used or the player
+ /// gives up. `problem` says why the stored folder was refused.
+-#[cfg(windows)]
++#[cfg(any(windows, target_os = "macos"))]
+ fn ask(home: &EngineHome, problem: Option<String>) -> Result<GameInstall, String> {
+     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+     let confirm = |level: MessageLevel, text: &str| {
+@@ -318,7 +379,7 @@ fn ask(home: &EngineHome, problem: Option<String>) -> Result<GameInstall, String
+ }
+ 
+ /// No dialogs here yet: say where the folder goes.
+-#[cfg(not(windows))]
++#[cfg(not(any(windows, target_os = "macos")))]
+ fn ask(home: &EngineHome, problem: Option<String>) -> Result<GameInstall, String> {
+     let how = format!(
+         "pass --data <Fallout New Vegas folder>, or set Path= under [Game] in {}",
