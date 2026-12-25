@@ -46,10 +46,12 @@ fi
 rm -rf ${BUILT_PRODUCTS_DIR}
 rm -rf build-msp
 
-# no vcpkg (upstream requires it, the patch lets macOS skip it): SDL3,
+# no vcpkg (optional upstream since December 2026): SDL3,
 # SDL3_mixer, curl, libgme (console music, libraries/game-music-emu.sh) and
 # FluidSynth (DOS CD title music) come from /usr/local. GGPO, libsodium and
 # the CAPS image SDK are fetched by CMake.
+# Consoles ON (3DO, SNES, Genesis versions): the default, AUTO, would quietly
+# leave them out if libgme weren't found; this stops the build instead.
 # No build rpath: /usr/local/lib would win over the bundled Frameworks.
 # The executable goes in build-msp, not upstream's default of the Run
 # submodule (beside the data, for running from the source tree).
@@ -59,6 +61,7 @@ cmake -G Ninja -B build-msp \
 	-DCMAKE_OSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION} \
 	-DCMAKE_PREFIX_PATH=/usr/local \
 	-DCMAKE_SKIP_BUILD_RPATH=ON \
+	-DOPENFODDER_ENABLE_CONSOLES=ON \
 	-DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${PWD}/build-msp" \
 	.
 
