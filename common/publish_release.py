@@ -35,11 +35,13 @@ See README.md in this folder for setup and full usage examples.
 
 import argparse
 import datetime
+import fcntl
 import fnmatch
 import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from social_cooldown import apply_on_update, iso_utc, load_cooldowns
@@ -222,10 +224,51 @@ def apply_update(ports: list, stub: str, build_type: int, new_url: str,
 # Site repo git operations
 
 
+def lock_site_repo(site_repo: Path):
+    """Wait for, then take, this machine's lock on the site repo clone.
+    Every build here shares that one clone, so without the lock two builds
+    publishing at once can undo each other's sourceports.json edits. Hold it
+    from sync_site_repo until the push is done. Released by closing the
+    returned file (use `with`), or when the process exits."""
+    lock_file = (site_repo / ".git" / "msp-publish.lock").open("w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Another publish is using the site repo; waiting for it to finish.", flush=True)
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+    return lock_file
+
+
+def sync_site_repo(site_repo: Path, branch: str):
+    run(["git", "-C", str(site_repo), "fetch", "origin", branch])
+    run(["git", "-C", str(site_repo), "checkout", branch])
+    run(["git", "-C", str(site_repo), "pull", "--ff-only", "origin", branch])
+
+
+def push_with_retry(site_repo: Path, branch: str, attempts: int = 4):
+    """The lock can't stop another machine from pushing between our pull and
+    our push. When that happens, replay our commit on top of theirs and try
+    again. A genuine conflict still fails, with the rebase backed out."""
+    for attempt in range(1, attempts + 1):
+        try:
+            run(["git", "-C", str(site_repo), "push", "origin", branch])
+            return
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+        print(f"Push failed (attempt {attempt} of {attempts}); rebasing and retrying.", flush=True)
+        time.sleep(2 * attempt)
+        try:
+            run(["git", "-C", str(site_repo), "pull", "--rebase", "--autostash", "origin", branch])
+        except subprocess.CalledProcessError:
+            subprocess.run(["git", "-C", str(site_repo), "rebase", "--abort"], capture_output=True)
+            raise
+
+
 def git_commit_and_push(site_repo: Path, branch: str, rel_json_path: str,
                          commit_message: str, dry_run: bool):
-    """Assumes the caller already fetched/checked-out/pulled `branch` before
-    editing the file (main() does this up front, before validation)."""
+    """Assumes the caller holds lock_site_repo and ran sync_site_repo before
+    reading and editing the file."""
     if dry_run:
         print(f"[dry-run] would commit '{rel_json_path}' in {site_repo} on {branch} "
               f"with message:\n  {commit_message}")
@@ -241,7 +284,7 @@ def git_commit_and_push(site_repo: Path, branch: str, rel_json_path: str,
 
     run(["git", "-C", str(site_repo), "add", rel_json_path])
     run(["git", "-C", str(site_repo), "commit", "-m", commit_message])
-    run(["git", "-C", str(site_repo), "push", "origin", branch])
+    push_with_retry(site_repo, branch)
 
 
 # ---------------------------------------------------------------------------
@@ -300,10 +343,11 @@ def main():
               f"buildType={entry['buildType']}\n  {url}")
 
     # Get the freshest copy of sourceports.json before validating against it.
+    # Only locked for the pull: the upload below can be slow, and other builds
+    # shouldn't have to wait for it.
     if not args.dry_run:
-        run(["git", "-C", str(site_repo), "fetch", "origin", branch])
-        run(["git", "-C", str(site_repo), "checkout", branch])
-        run(["git", "-C", str(site_repo), "pull", "--ff-only", "origin", branch])
+        with lock_site_repo(site_repo):
+            sync_site_repo(site_repo, branch)
 
     if not json_path.exists():
         if args.dry_run:
@@ -327,6 +371,15 @@ def main():
 
     title = args.title or f"{args.project} {args.version}"
     create_or_update_release(args.repo, args.tag, title, args.notes, dmg_paths, args.dry_run)
+
+    # Other builds may have published during the upload, so take the lock for
+    # good (it's held until this process exits), and edit a fresh copy.
+    if not args.dry_run:
+        site_lock = lock_site_repo(site_repo)  # noqa: F841 -- closing it releases the lock
+        sync_site_repo(site_repo, branch)
+        with json_path.open(encoding="utf-8") as f:
+            ports = json.load(f)
+        validate_targets_exist(ports, updates)
 
     summary_lines = []
     previous_updated = {}

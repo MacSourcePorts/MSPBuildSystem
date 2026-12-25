@@ -92,6 +92,8 @@ from publish_release import (
     find_port,
     format_build_date,
     git_commit_and_push,
+    lock_site_repo,
+    sync_site_repo,
     load_config,
     run,
 )
@@ -313,10 +315,11 @@ def main():
         if not manifest:
             sys.exit(f"None of {args.only} are listed in {args.manifest}")
 
+    # Held until this process exits, so a build can't publish between our read
+    # of sourceports.json and our push.
     if not args.dry_run:
-        run(["git", "-C", str(site_repo), "fetch", "origin", branch])
-        run(["git", "-C", str(site_repo), "checkout", branch])
-        run(["git", "-C", str(site_repo), "pull", "--ff-only", "origin", branch])
+        site_lock = lock_site_repo(site_repo)  # noqa: F841 -- closing it releases the lock
+        sync_site_repo(site_repo, branch)
 
     if not json_path.exists():
         sys.exit(f"sourceports.json not found at {json_path} — check your config's "
