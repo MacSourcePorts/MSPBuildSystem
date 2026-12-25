@@ -1,13 +1,13 @@
 diff --git a/src/meson.build b/src/meson.build
-index e6650e359..e00714a2e 100644
+index 099d99f59..5e0b789bf 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -277,6 +277,11 @@ dependencies = [
+@@ -286,6 +286,11 @@ dependencies = [
    dep_zlib,
  ]
  
 +if host_machine.system() == 'darwin'
-+  # MacSourcePorts: reads the MSPDataFolder key from the app's Info.plist
++  # MacSourcePorts: reads the MSPDataFolderPrefix key from the app's Info.plist
 +  dependencies += dependency('appleframeworks', modules: ['CoreFoundation'])
 +endif
 +
@@ -64,7 +64,7 @@ index 6f8904d7c..ed290201e 100644
  }
  
 diff --git a/src/trx/game/paths.c b/src/trx/game/paths.c
-index e4deb8d8c..87156ee2a 100644
+index e4deb8d8c..769f2da5b 100644
 --- a/src/trx/game/paths.c
 +++ b/src/trx/game/paths.c
 @@ -41,7 +41,7 @@ typedef struct {
@@ -101,9 +101,9 @@ index e4deb8d8c..87156ee2a 100644
          .patterns = {
              "%mod_dir%/levels/%rel%",
 +            // MacSourcePorts: the original game's files, as installed
-+            "%msp_data_dir%/%mod%/data/%rel%",
-+            "%msp_data_dir%/data/%rel%",
-+            "%msp_data_dir%/cuts/%rel%",
++            "%msp_game_dir%/%mod%/data/%rel%",
++            "%msp_levels_dir%/%rel%",
++            "%msp_cuts_dir%/%rel%",
              "%trx_dir%/data/%rel%",
              "%trx_dir%/%rel%",
              // TR3 legacy cutscenes
@@ -111,8 +111,8 @@ index e4deb8d8c..87156ee2a 100644
          .patterns = {
              "%mod_dir%/levels/%rel%",
              "%base_mod_dir%/levels/%rel%",
-+            "%msp_data_dir%/%mod%/data/%rel%",
-+            "%msp_data_dir%/data/%rel%",
++            "%msp_game_dir%/%mod%/data/%rel%",
++            "%msp_levels_dir%/%rel%",
              "%trx_dir%/data/%rel%",
              "%trx_dir%/%rel%",
              nullptr,
@@ -120,7 +120,7 @@ index e4deb8d8c..87156ee2a 100644
          .patterns = {
              "%mod_dir%/fmv/%rel%",
              "%base_mod_dir%/fmv/%rel%",
-+            "%msp_data_dir%/fmv/%rel%",
++            "%msp_fmv_dir%/%rel%",
              "%trx_dir%/fmv/%rel%",
              "%trx_dir%/%rel%",
              nullptr,
@@ -128,9 +128,9 @@ index e4deb8d8c..87156ee2a 100644
      [GAME_DYNAMIC_PATH_SFX_FILE] = {
          .patterns = {
              "%mod_dir%/%rel%",
-+            "%msp_data_dir%/%mod%/data/%rel%",
++            "%msp_game_dir%/%mod%/data/%rel%",
              "%base_mod_dir%/%rel%",
-+            "%msp_data_dir%/data/%rel%",
++            "%msp_levels_dir%/%rel%",
              "%trx_dir%/data/%rel%",
              "%trx_dir%/%rel%",
              nullptr,
@@ -138,7 +138,7 @@ index e4deb8d8c..87156ee2a 100644
              "%mod_dir%/audio/%rel%",
              "%base_mod_dir%/music/%rel%",
              "%base_mod_dir%/audio/%rel%",
-+            "%msp_data_dir%/audio/%rel%",
++            "%msp_audio_dir%/%rel%",
              "%trx_dir%/audio/%rel%",
              "%trx_dir%/%rel%",
              nullptr,
@@ -159,29 +159,52 @@ index e4deb8d8c..87156ee2a 100644
              nullptr,
          },
          .check_exists = true,
-@@ -254,6 +273,397 @@ static const M_DYNAMIC_PATH_POLICY m_PathPolicies[GAME_DYNAMIC_PATH_NUMBER_OF] =
+@@ -254,6 +273,483 @@ static const M_DYNAMIC_PATH_POLICY m_PathPolicies[GAME_DYNAMIC_PATH_NUMBER_OF] =
  };
  
  static M_CONTEXT m_Context = {};
 +
 +#if defined(__APPLE__)
-+// MacSourcePorts: one TRX build ships as an app per game. The app's
-+// Info.plist names the game's folder in ~/Library/Application Support
-+// (MSPDataFolder, e.g. TombRaider1), which holds the original game's files
-+// as the GOG, Steam or CD release installs them: data/, fmv/, music/,
-+// audio/, cuts/. TR1 can stay as the GOG/Steam disc image (GAME.GOG, a
-+// .bin or .iso), from which data/ and fmv/ are extracted on the first run,
-+// with its music as the 02.mp3 ... files beside it. The settings, saves,
-+// screenshots and cache go in ~/Library/Application Support/TRX, since the
-+// app bundle can't be written to. Outside such an app nothing changes.
++// MacSourcePorts: the original games' files are found in a folder per game
++// in ~/Library/Application Support: TombRaider1, TombRaider2 and TombRaider3
++// (the app's Info.plist gives the name without the number, as
++// MSPDataFolderPrefix). Each holds its game's files as the GOG, Steam or CD
++// release installs them: data/, fmv/, music/, audio/, cuts/. GOG's TR2
++// installer unpacks to loose level files with the other folders in app/, so
++// those are looked at too. TR1 can stay as the GOG/Steam disc image
++// (GAME.GOG, a .bin or .iso), from which data/ and fmv/ are extracted on the
++// first run, with its music as the 02.mp3 ... files beside it. The settings,
++// saves, screenshots and cache go in ~/Library/Application Support/TRX,
++// since the app bundle can't be written to. Outside such an app nothing
++// changes.
 +#include <CoreFoundation/CoreFoundation.h>
 +#include <dirent.h>
 +#include <stdio.h>
 +#include <strings.h>
 +#include <sys/stat.h>
 +
-+static char *m_MSPDataDir = nullptr;
-+static char *m_MSPMusicDir = nullptr;
++#define M_MSP_GAME_COUNT 3
++
++// The folders one game's files were found in; nullptr for any it lacks
++typedef struct {
++    char *game_dir;
++    char *levels_dir;
++    char *cuts_dir;
++    char *fmv_dir;
++    char *audio_dir;
++    char *music_dir;
++} M_MSP_GAME;
++
++static M_MSP_GAME m_MSPGames[M_MSP_GAME_COUNT] = {};
++
++// The game being played, or being looked at to see whether it can be
++static const M_MSP_GAME *M_MSPGetGame(void)
++{
++    static const M_MSP_GAME none = {};
++    return g_TRVersion >= 1 && g_TRVersion <= M_MSP_GAME_COUNT
++        ? &m_MSPGames[g_TRVersion - 1]
++        : &none;
++}
 +
 +static char *M_MSPGetBundleString(const char *const key)
 +{
@@ -523,6 +546,54 @@ index e4deb8d8c..87156ee2a 100644
 +    return found ? Memory_DupStr(data_dir) : nullptr;
 +}
 +
++static bool M_MSPHasLevels(const char *const dir)
++{
++    DIR *const d = opendir(dir);
++    if (d == nullptr) {
++        return false;
++    }
++    bool found = false;
++    struct dirent *e;
++    while (!found && (e = readdir(d)) != nullptr) {
++        const char *const ext = strrchr(e->d_name, '.');
++        found = ext != nullptr && e->d_name[0] != '.'
++            && (strcasecmp(ext, ".phd") == 0 || strcasecmp(ext, ".tr2") == 0);
++    }
++    closedir(d);
++    return found;
++}
++
++// The level files: a data folder, or loose in the folder itself
++static char *M_MSPFindLevelsDir(const char *const dir)
++{
++    char *data = M_MSPFindEntry(dir, "data", true);
++    if (data != nullptr && M_MSPHasLevels(data)) {
++        return data;
++    }
++    Memory_FreePointer(&data);
++    return M_MSPHasLevels(dir) ? Memory_DupStr(dir) : nullptr;
++}
++
++// Fills in whichever folders haven't been found yet from dir
++static void M_MSPFindGameDirs(M_MSP_GAME *const game, const char *const dir)
++{
++    if (game->levels_dir == nullptr) {
++        game->levels_dir = M_MSPFindLevelsDir(dir);
++    }
++    if (game->cuts_dir == nullptr) {
++        game->cuts_dir = M_MSPFindEntry(dir, "cuts", true);
++    }
++    if (game->fmv_dir == nullptr) {
++        game->fmv_dir = M_MSPFindEntry(dir, "fmv", true);
++    }
++    if (game->audio_dir == nullptr) {
++        game->audio_dir = M_MSPFindEntry(dir, "audio", true);
++    }
++    if (game->music_dir == nullptr) {
++        game->music_dir = M_MSPFindMusicDir(dir);
++    }
++}
++
 +static void M_MSPSetup(void)
 +{
 +    static bool done = false;
@@ -531,10 +602,10 @@ index e4deb8d8c..87156ee2a 100644
 +    }
 +    done = true;
 +
-+    char *folder = M_MSPGetBundleString("MSPDataFolder");
++    char *prefix = M_MSPGetBundleString("MSPDataFolderPrefix");
 +    const char *home = getenv("HOME");
-+    if (folder == nullptr || home == nullptr) {
-+        Memory_FreePointer(&folder);
++    if (prefix == nullptr || home == nullptr) {
++        Memory_FreePointer(&prefix);
 +        return;
 +    }
 +
@@ -546,29 +617,58 @@ index e4deb8d8c..87156ee2a 100644
 +    M_MSPSetDirEnv("TRX_SCREENSHOTS_DIR", trx_support, "screenshots");
 +    Memory_FreePointer(&trx_support);
 +
-+    m_MSPDataDir =
-+        String_Format("%s/Library/Application Support/%s", home, folder);
-+    Memory_FreePointer(&folder);
-+    M_MSPMakeDir(m_MSPDataDir);
-+    M_MSPExtractDiscImage(m_MSPDataDir);
-+    m_MSPMusicDir = M_MSPFindMusicDir(m_MSPDataDir);
++    for (int32_t i = 0; i < M_MSP_GAME_COUNT; i++) {
++        M_MSP_GAME *const game = &m_MSPGames[i];
++        game->game_dir = String_Format(
++            "%s/Library/Application Support/%s%d", home, prefix, i + 1);
++        M_MSPMakeDir(game->game_dir);
++        char *app_dir = M_MSPFindEntry(game->game_dir, "app", true);
++        char *levels_dir = M_MSPFindLevelsDir(game->game_dir);
++        if (levels_dir == nullptr && app_dir != nullptr) {
++            levels_dir = M_MSPFindLevelsDir(app_dir);
++        }
++        if (levels_dir == nullptr) {
++            M_MSPExtractDiscImage(game->game_dir);
++        }
++        Memory_FreePointer(&levels_dir);
++        M_MSPFindGameDirs(game, game->game_dir);
++        if (app_dir != nullptr) {
++            M_MSPFindGameDirs(game, app_dir);
++        }
++        Memory_FreePointer(&app_dir);
++    }
++    Memory_FreePointer(&prefix);
 +}
 +#endif
  static VECTOR *m_DirCache = nullptr; // M_DIR_CACHE_ENTRY
  static VECTOR *m_ResolveCache = nullptr; // M_RESOLVE_CACHE_ENTRY
  static uint32_t m_ResolveCacheGeneration = 0;
-@@ -857,6 +1267,10 @@ static char *M_ExpandDynamicPattern(
+@@ -844,6 +1340,9 @@ static char *M_ExpandDynamicPattern(
+     char *base_mod_dir = M_GetBaseModDir();
+     char *base_dir = M_GetBaseDirForDynamicPath(path);
+     char *tr_version = String_Format("%d", g_TRVersion);
++#if defined(__APPLE__)
++    const M_MSP_GAME *const msp_game = M_MSPGetGame();
++#endif
+ 
+     const M_PATH_TOKEN tokens[] = {
+ #define M_DYNAMIC_PATH_TOKEN_ITEM(name, field, token)                          \
+@@ -857,6 +1356,14 @@ static char *M_ExpandDynamicPattern(
          { "%base_mod%", base_mod_id != nullptr ? base_mod_id : "" },
          { "%base_dir%", base_dir },
          { "%tr_version%", tr_version },
 +#if defined(__APPLE__)
-+        { "%msp_data_dir%", m_MSPDataDir },
-+        { "%msp_music_dir%", m_MSPMusicDir },
++        { "%msp_game_dir%", msp_game->game_dir },
++        { "%msp_levels_dir%", msp_game->levels_dir },
++        { "%msp_cuts_dir%", msp_game->cuts_dir },
++        { "%msp_fmv_dir%", msp_game->fmv_dir },
++        { "%msp_audio_dir%", msp_game->audio_dir },
++        { "%msp_music_dir%", msp_game->music_dir },
 +#endif
      };
  
      char *expanded = Memory_DupStr(pattern);
-@@ -1132,6 +1546,9 @@ char *GamePath_ExpandVars(const char *const in)
+@@ -1132,6 +1639,9 @@ char *GamePath_ExpandVars(const char *const in)
  void GamePath_Init(const SHELL_ARGS *const args)
  {
      M_Shutdown();
@@ -578,8 +678,33 @@ index e4deb8d8c..87156ee2a 100644
  
      m_Context.args = args;
      m_ResolveCacheGeneration++;
+diff --git a/src/trx/game/shell/args.c b/src/trx/game/shell/args.c
+index 0a275dcd7..e2bbe534e 100644
+--- a/src/trx/game/shell/args.c
++++ b/src/trx/game/shell/args.c
+@@ -142,6 +142,7 @@ RESULT Shell_ParseArgs(VECTOR *const args, SHELL_ARGS **const out_args)
+             String_ParseInteger(next_arg, &result->startup.engine_version);
+             CLAMP(result->startup.engine_version, 1, TR_VERSION_COUNT);
+             explicit_engine_version = true;
++            result->startup.engine_explicit = true;
+             i++;
+         }
+     }
+diff --git a/src/trx/game/shell/args.h b/src/trx/game/shell/args.h
+index 940935d6e..5823ce6de 100644
+--- a/src/trx/game/shell/args.h
++++ b/src/trx/game/shell/args.h
+@@ -13,6 +13,8 @@ typedef struct {
+     // something to quietly pick around.
+     const char *mod_request;
+     bool mod_explicit;
++    // MacSourcePorts: --engine was given, so engine_version isn't a guess
++    bool engine_explicit;
+     struct {
+         int32_t num;
+         const char *query;
 diff --git a/src/trx/game/shell/flow.c b/src/trx/game/shell/flow.c
-index 404733875..10c97529f 100644
+index 404733875..fb7750f27 100644
 --- a/src/trx/game/shell/flow.c
 +++ b/src/trx/game/shell/flow.c
 @@ -12,6 +12,7 @@
@@ -590,7 +715,19 @@ index 404733875..10c97529f 100644
  #include <trx/game/lua/startup.h>
  #include <trx/game/output.h>
  #include <trx/game/replay/test_recorder.h>
-@@ -378,6 +379,10 @@ int32_t Shell_Main(const SHELL_ARGS *const args)
+@@ -250,8 +251,10 @@ static RESULT M_PrepareSystem(void)
+         }
+         return FAIL("There is no game to play.");
+     }
++    // MacSourcePorts: while no original game is installed, the demo is all
++    // there is to start, so it's not remembered over one added later
+     if (s->args->startup.mod->mod_type != MOD_DIRECT_LEVEL
+-        && test_replay_path == nullptr) {
++        && test_replay_path == nullptr && Shell_HasBaseGame()) {
+         ShellState_RememberLastPlayedMod(s->args->startup.mod->name);
+     }
+ 
+@@ -378,6 +381,10 @@ int32_t Shell_Main(const SHELL_ARGS *const args)
      } else {
          M_ShowWindow();
      }
@@ -602,7 +739,7 @@ index 404733875..10c97529f 100644
      GF_Init();
      EXIT_ON_FAIL(
 diff --git a/src/trx/game/shell/main.c b/src/trx/game/shell/main.c
-index c5d3c9b38..d684ff59f 100644
+index c5d3c9b38..0c840b74c 100644
 --- a/src/trx/game/shell/main.c
 +++ b/src/trx/game/shell/main.c
 @@ -31,8 +31,14 @@ int main(int argc, char *argv[])
@@ -620,3 +757,66 @@ index c5d3c9b38..d684ff59f 100644
      Log_Init(log_path, args->quiet ? LOG_LEVEL_WARNING : LOG_LEVEL_MAX);
      Memory_FreePointer(&log_path);
  
+@@ -43,6 +49,11 @@ int main(int argc, char *argv[])
+     // for the shell to report. Anything else falls back to what can be played.
+     if (!args->startup.mod_explicit
+         && (args->startup.mod == nullptr || !args->startup.mod->is_valid)) {
++        // MacSourcePorts: that engine version came from a game that turned
++        // out not to be installed, so look at the other engines' games too
++        if (!args->startup.engine_explicit) {
++            args->startup.engine_version = 0;
++        }
+         args->startup.mod =
+             Shell_SelectStartupMod(args->startup.engine_version);
+         if (args->startup.mod != nullptr && args->startup.engine_version == 0) {
+diff --git a/src/trx/game/shell/mod.c b/src/trx/game/shell/mod.c
+index ef50a84f3..cf597f6ec 100644
+--- a/src/trx/game/shell/mod.c
++++ b/src/trx/game/shell/mod.c
+@@ -311,6 +311,15 @@ static bool M_MatchesEngineVersion(
+ 
+ static const SHELL_MOD *M_GetFirstAvailableMod(const int32_t engine_version)
+ {
++    // MacSourcePorts: an installed game before the TR1 demo and TR2 Golden
++    // Mask, which ship with TRX and so are always there
++    for (int32_t i = 0; i < m_Mods->count; i++) {
++        const SHELL_MOD *const mod = Vector_Get(m_Mods, i);
++        if (mod->mod_type == MOD_BASE_GAME && Shell_CanSwitchToMod(mod)
++            && M_MatchesEngineVersion(mod, engine_version)) {
++            return mod;
++        }
++    }
+     for (int32_t i = 0; i < m_Mods->count; i++) {
+         const SHELL_MOD *const mod = Vector_Get(m_Mods, i);
+         if (!Shell_CanSwitchToMod(mod)
+@@ -519,6 +528,17 @@ bool Shell_IsCurrentMod(const char *const name)
+     return strcmp(args->startup.mod->name, name) == 0;
+ }
+ 
++bool Shell_HasBaseGame(void)
++{
++    for (int32_t i = 0; i < Shell_GetModCount(); i++) {
++        const SHELL_MOD *const mod = Vector_Get(m_Mods, i);
++        if (mod->mod_type == MOD_BASE_GAME && Shell_CanSwitchToMod(mod)) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ const char *Shell_GetCommonStringsPath(void)
+ {
+     return GamePath_TryResolve(
+diff --git a/src/trx/game/shell/mod.h b/src/trx/game/shell/mod.h
+index 6da3bf70f..da2665b08 100644
+--- a/src/trx/game/shell/mod.h
++++ b/src/trx/game/shell/mod.h
+@@ -39,6 +39,8 @@ const SHELL_MOD *Shell_SelectStartupMod(int32_t engine_version);
+ const SHELL_MOD *Shell_GetModByType(
+     SHELL_MOD_TYPE mod_type, int32_t engine_version);
+ bool Shell_CanSwitchToMod(const SHELL_MOD *mod);
++// MacSourcePorts: whether any of the original games is installed
++bool Shell_HasBaseGame(void);
+ bool Shell_IsCurrentMod(const char *name);
+ 
+ const char *Shell_GetCommonStringsPath(void);

@@ -4,13 +4,11 @@
 # its releases trx-<version> (e.g. trx-1.12), and also has a moving "latest"
 # tag on its newest code, which is skipped.
 #
-# One build makes three apps and DMGs, TR1X, TR2X and TR3X, all published.
-# Our macOS changes (game data in Application Support, GOG TR1 disc image
-# extraction) are applied by the build script from
-# MSPBuildSystem/TRX/msp-macos.patch.
+# One app plays all three games. Our macOS changes (game data in Application
+# Support, GOG TR1 disc image extraction) are applied by the build script
+# from MSPBuildSystem/TRX/msp-macos.patch.
 
 import os
-import re
 from buildbot.plugins import steps, util, changes, schedulers
 from projects.version_guard import (
     VersionGuard,
@@ -18,6 +16,7 @@ from projects.version_guard import (
     scheduler_in,
     and_steps,
     is_publish_machine,
+    make_dmg_extractor,
     RequireProperty,
 )
 
@@ -26,23 +25,10 @@ TRX_guard = VersionGuard(
     tag_property="TRX_latest_tag",
     force_scheduler_names={"TRX-force"},
     meta_url="https://www.macsourceports.com/meta.json",
-    meta_stub="tr1x",
+    meta_stub="trx",
 )
 
 TRX_publish_schedulers = {"TRX-changes", "TRX-publish"}
-
-TRX_GAMES = ("TR1X", "TR2X", "TR3X")
-
-
-def TRX_dmg_extractor(rc, stdout, stderr):
-    # package_dmg.sh prints an MSP_RELEASE_DMG line per app; take each
-    paths = re.findall(r'^MSP_RELEASE_DMG=(.*)$', stdout, re.MULTILINE)
-    props = {}
-    for game in TRX_GAMES:
-        match = next((p.strip() for p in paths if os.path.basename(p.strip()).startswith(game + "-")), None)
-        props[f"TRX_{game}_dmg_path"] = match
-    return props
-
 
 project_list = [
     util.Project(name="TRX",description="TRX source port project")
@@ -93,16 +79,15 @@ TRX_factory.addStep(steps.SetPropertyFromCommand(
     haltOnFailure=True,
     doStepIf=TRX_guard.should_build,
     timeout=3600,
-    extract_fn=TRX_dmg_extractor,
+    extract_fn=make_dmg_extractor("TRX_dmg_path"),
 ))
 
-for game in TRX_GAMES:
-    TRX_factory.addStep(RequireProperty(
-        f"TRX_{game}_dmg_path",
-        name=f"Verify Build Produced the {game} DMG",
-        doStepIf=TRX_guard.should_build,
-        haltOnFailure=True,
-    ))
+TRX_factory.addStep(RequireProperty(
+    "TRX_dmg_path",
+    name="Verify Build Produced a DMG",
+    doStepIf=TRX_guard.should_build,
+    haltOnFailure=True,
+))
 
 TRX_factory.addStep(steps.ShellCommand(
     command=[
@@ -111,9 +96,7 @@ TRX_factory.addStep(steps.ShellCommand(
         "--project", "TRX",
         "--tag", util.Interpolate("TRX_%(prop:TRX_latest_tag)s"),
         "--version", util.Transform(lambda tag: tag[len("trx-"):] if tag.startswith("trx-") else tag, util.Property('TRX_latest_tag')),
-        "--dmg", util.Property('TRX_TR1X_dmg_path'),
-        "--dmg", util.Property('TRX_TR2X_dmg_path'),
-        "--dmg", util.Property('TRX_TR3X_dmg_path'),
+        "--dmg", util.Property('TRX_dmg_path'),
     ],
     workdir=os.path.expanduser("~/Documents/GitHub/MacSourcePorts/TRX"),
     name="Publish Release",
