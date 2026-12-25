@@ -175,15 +175,17 @@ make_app() {
 	# bundle the /usr/local libraries
 	cd "${BUILT_PRODUCTS_DIR}"
 	"../../MSPBuildSystem/common/copy_dependencies.sh" "${EXECUTABLE_FOLDER_PATH}/${EXECUTABLE_NAME}" "${FRAMEWORKS_FOLDER_PATH}"
-	# some /usr/local libraries have their full path as their install name
-	# (or a /usr/local rpath of their own); point those at the bundle
+	# some /usr/local libraries have a full path as their install name, or
+	# link others by one (or have a /usr/local rpath of their own); point those
+	# at the bundle. Mostly it's /usr/local/lib, but OpenSSL's is the folder
+	# libraries/openssl3.sh built it in, a different one per architecture.
 	for f in "${FRAMEWORKS_FOLDER_PATH}"/*.dylib; do
 		[ -f "$f" ] && [ ! -L "$f" ] || continue
 		chmod u+w "$f"
-		if otool -D "$f" | tail -n +2 | grep -q '^/usr/local/'; then
+		if otool -D "$f" | grep '^/' | grep -v ':$' | grep -vqE '^/(usr/lib|System)/'; then
 			install_name_tool -id "@rpath/$(otool -D "$f" | tail -1 | xargs basename)" "$f"
 		fi
-		for lib in $(otool -L "$f" | awk '{print $1}' | grep '^/usr/local/lib/'); do
+		for lib in $(otool -L "$f" | awk '/^[[:space:]]/{print $1}' | grep '^/' | grep -vE '^/(usr/lib|System)/' | sort -u); do
 			install_name_tool -change "$lib" "@rpath/$(basename "$lib")" "$f"
 		done
 		for rpath in $(otool -l "$f" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | grep '^/usr/local' | sort -u); do
