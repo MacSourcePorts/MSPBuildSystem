@@ -287,10 +287,10 @@ index a4f23de23..4862b7acb 100644
  	fprintf(stderr, "=================================================\n");
  	fprintf(stderr, " Command & Conquer Generals\n");
  	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
-diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
+diff --git a/Core/GeneralsX/Online/NGMP/Source/Core/NGMP_Helpers.cpp b/Core/GeneralsX/Online/NGMP/Source/Core/NGMP_Helpers.cpp
 index 264c33cba..603534dfd 100644
---- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
-+++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/NGMP_Helpers.cpp
+--- a/Core/GeneralsX/Online/NGMP/Source/Core/NGMP_Helpers.cpp
++++ b/Core/GeneralsX/Online/NGMP/Source/Core/NGMP_Helpers.cpp
 @@ -10,7 +10,7 @@
  #include <cstdlib>
  #include <algorithm>
