@@ -641,8 +641,8 @@ index 6a01ed57..57ac2d3e 100644
      if (!u4fsetup())
      {
 +#ifdef __APPLE__
-+        errorFatal( "xu4 requires the PC version of Ultima IV, which is free "
-+            "from gog.com.\n"
++        errorFatal( "xu4 requires the PC version of Ultima IV, which is "
++            "available from gog.com.\n"
 +            "\nPut its files (AVATAR.EXE and the rest), or an ultima4.zip that "
 +            "contains them, in this folder (a subfolder is fine):\n"
 +            "\n~/Library/Application Support/xu4\n");
