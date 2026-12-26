@@ -1,0 +1,1362 @@
+diff --git a/Makefile b/Makefile
+index 2246bb1..8609277 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2,7 +2,7 @@
+ SDL_CFLAGS = `sdl2-config --cflags`
+ SDL_LIBS = `sdl2-config --libs`
+ 
+-LIBS = $(SDL_LIBS) -lGL -lz -lWildMidi -lfluidsynth -lm
++LIBS = $(SDL_LIBS) -lGL -lz -lWildMidi -lm
+ 
+ #LTO = -flto
+ CXXFLAGS += -Wall -Wno-sign-compare -Wpedantic -MMD $(FFMPEG_CFLAGS) $(SDL_CFLAGS) $(LTO)
+diff --git a/f2bgl.cfg b/f2bgl.cfg
+new file mode 100644
+index 0000000..f629357
+--- /dev/null
++++ b/f2bgl.cfg
+@@ -0,0 +1,34 @@
++#
++# f2bgl settings
++#
++# Remove the # in front of a line to use it. The volumes and the difficulty
++# (PLAY_LEVEL) are in the game's own DELPHINE.INI: a copy of that file in this
++# folder replaces the one of the game. The keys are in controls.cfg.
++#
++
++# start in fullscreen (Command-Return switches)
++#fullscreen
++
++# language of the text and voices: EN, FR, GR, SP or IT
++#language=EN
++# voices for SP and IT, which only have text: EN, FR or GR
++#voice=EN
++# subtitles in the videos
++#subtitles
++
++# play with the mouse
++#mouse
++
++# fill the screen, with this field of view in degrees (75-130), instead of
++# keeping the original 4:3 picture. Things can be missing at the edges.
++#fov=90
++
++# look closer to the original: nearest or linear, and point1x or scale2x
++#texturefilter=nearest
++#texturescaler=point1x
++#no-fog
++#no-gouraud
++
++# play the music with a SoundFont in this folder, instead of the instruments
++# of the game (Gravis Ultrasound)
++#soundfont=name.sf2
+diff --git a/file.cpp b/file.cpp
+index 818e99c..4464795 100644
+--- a/file.cpp
++++ b/file.cpp
+@@ -4,8 +4,10 @@
+  */
+ 
+ #include <dirent.h>
++#include <fcntl.h>
+ #include <sys/param.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ #include <zlib.h>
+ #include "file.h"
+ 
+@@ -132,13 +134,209 @@ struct GzipFile: File {
+ 	}
+ };
+ 
++// Image of the game's CD-ROM: an ISO 9660 filesystem in 2048 bytes sectors
++// (.iso) or in raw 2352 bytes ones (.img or .bin)
++struct DiscImage {
++	enum {
++		kSectorDataSize = 2048,
++		kMaxDirectorySize = 1 << 20,
++		kMaxDepth = 8
++	};
++
++	struct Entry {
++		char *path;
++		uint32_t sector;
++		uint32_t size;
++	};
++
++	int _fd;
++	int _sectorSize;
++	int _sectorHeaderSize;
++	Entry *_entries;
++	int _entriesCount;
++
++	DiscImage()
++		: _fd(-1), _sectorSize(0), _sectorHeaderSize(0), _entries(0), _entriesCount(0) {
++	}
++	~DiscImage() {
++		close();
++	}
++	void close() {
++		for (int i = 0; i < _entriesCount; ++i) {
++			free(_entries[i].path);
++		}
++		free(_entries);
++		_entries = 0;
++		_entriesCount = 0;
++		if (_fd >= 0) {
++			::close(_fd);
++			_fd = -1;
++		}
++	}
++	bool readSector(uint32_t num, uint8_t *dst) const {
++		const off_t offset = (off_t)num * _sectorSize + _sectorHeaderSize;
++		return pread(_fd, dst, kSectorDataSize, offset) == kSectorDataSize;
++	}
++	bool open(const char *path) {
++		static const struct {
++			int size;
++			int headerSize;
++		} formats[] = {
++			{ 2048,  0 },
++			{ 2352, 16 }, // mode 1
++			{ 2352, 24 }  // mode 2 form 1
++		};
++		_fd = ::open(path, O_RDONLY);
++		if (_fd < 0) {
++			return false;
++		}
++		for (int i = 0; i < ARRAYSIZE(formats); ++i) {
++			_sectorSize = formats[i].size;
++			_sectorHeaderSize = formats[i].headerSize;
++			uint8_t buf[kSectorDataSize];
++			if (readSector(16, buf) && memcmp(buf, "\001CD001", 6) == 0) {
++				const uint8_t *root = buf + 156;
++				readDirectory(READ_LE_UINT32(root + 2), READ_LE_UINT32(root + 10), "", 0);
++				return true;
++			}
++		}
++		close();
++		return false;
++	}
++	void readDirectory(uint32_t sector, uint32_t size, const char *parent, int depth) {
++		if (depth >= kMaxDepth || size > kMaxDirectorySize) {
++			return;
++		}
++		uint8_t buf[kSectorDataSize];
++		for (uint32_t pos = 0; pos < size; pos += kSectorDataSize) {
++			if (!readSector(sector++, buf)) {
++				return;
++			}
++			// records do not cross sectors, the end of a sector is zero-filled
++			for (int offset = 0; offset + 33 < kSectorDataSize && buf[offset] != 0; offset += buf[offset]) {
++				const uint8_t *record = buf + offset;
++				int nameLen = record[32];
++				if (offset + record[0] > kSectorDataSize || 33 + nameLen > record[0]) {
++					break;
++				}
++				const char *name = (const char *)record + 33;
++				if (nameLen == 0 || (nameLen == 1 && name[0] <= 1)) { // '.' and '..'
++					continue;
++				}
++				for (int i = 0; i < nameLen; ++i) { // version number
++					if (name[i] == ';') {
++						nameLen = i;
++						break;
++					}
++				}
++				char path[MAXPATHLEN];
++				snprintf(path, sizeof(path), "%s%.*s", parent, nameLen, name);
++				const uint32_t dataSector = READ_LE_UINT32(record + 2);
++				const uint32_t dataSize = READ_LE_UINT32(record + 10);
++				if (record[25] & 2) {
++					strlcat(path, "/", sizeof(path));
++					readDirectory(dataSector, dataSize, path, depth + 1);
++				} else {
++					_entries = (Entry *)realloc(_entries, (_entriesCount + 1) * sizeof(Entry));
++					Entry *entry = &_entries[_entriesCount++];
++					entry->path = strdup(path);
++					entry->sector = dataSector;
++					entry->size = dataSize;
++				}
++			}
++		}
++	}
++	const Entry *find(const char *path) const {
++		for (int i = 0; i < _entriesCount; ++i) {
++			if (strcasecmp(_entries[i].path, path) == 0) {
++				return &_entries[i];
++			}
++		}
++		return 0;
++	}
++};
++
++struct DiscImageFile: File {
++	const DiscImage *_image;
++	const DiscImage::Entry *_entry;
++	uint32_t _pos;
++	bool _eof, _err;
++	uint32_t _bufSector;
++	uint8_t _buf[DiscImage::kSectorDataSize];
++
++	DiscImageFile(const DiscImage *image, const DiscImage::Entry *entry)
++		: _image(image), _entry(entry), _pos(0), _eof(false), _err(false), _bufSector(0) {
++	}
++	virtual bool open(const char *path, const char *mode) {
++		return true;
++	}
++	virtual void close() {
++	}
++	virtual int eof() {
++		return _eof;
++	}
++	virtual int err() {
++		return _err;
++	}
++	virtual int tell() {
++		return _pos;
++	}
++	virtual int seek(int pos, int whence) {
++		int64_t offset = pos;
++		if (whence == SEEK_CUR) {
++			offset += _pos;
++		} else if (whence == SEEK_END) {
++			offset += _entry->size;
++		}
++		if (offset < 0) {
++			return -1;
++		}
++		_pos = offset;
++		_eof = false;
++		return 0;
++	}
++	virtual int read(void *p, int size) {
++		int count = 0;
++		while (count < size) {
++			if (_pos >= _entry->size) {
++				_eof = true;
++				break;
++			}
++			const uint32_t sector = _entry->sector + _pos / DiscImage::kSectorDataSize;
++			if (sector != _bufSector) {
++				_bufSector = 0;
++				if (!_image->readSector(sector, _buf)) {
++					_err = true;
++					break;
++				}
++				_bufSector = sector;
++			}
++			const int offset = _pos % DiscImage::kSectorDataSize;
++			int len = MIN<int>(size - count, DiscImage::kSectorDataSize - offset);
++			len = MIN<uint32_t>(len, _entry->size - _pos);
++			memcpy((uint8_t *)p + count, _buf + offset, len);
++			count += len;
++			_pos += len;
++		}
++		return count;
++	}
++	virtual int write(const void *p, int size) {
++		return 0;
++	}
++};
++
+ struct FileSystem {
+ 	char **_fileList;
+ 	int _fileCount;
+ 	int _filePathSkipLen;
++	const char *_dir;
++	char _gamePath[MAXPATHLEN]; // from the data directory to the one with DATA/
++	bool _hasDataDir;
++	DiscImage _discImage;
+ 
+ 	FileSystem() :
+-		_fileList(0), _fileCount(0), _filePathSkipLen(0) {
++		_fileList(0), _fileCount(0), _filePathSkipLen(0), _dir(0), _hasDataDir(true) {
++		_gamePath[0] = 0;
+ 	}
+ 	~FileSystem() {
+ 		for (int i = 0; i < _fileCount; ++i) {
+@@ -146,6 +344,67 @@ struct FileSystem {
+ 		}
+ 		free(_fileList);
+ 	}
++	static bool endsWith(const char *path, const char *suffix) {
++		const int offset = strlen(path) - strlen(suffix);
++		return offset >= 0 && strcasecmp(path + offset, suffix) == 0;
++	}
++	// the game can be in a sub-directory, a disc image, or be only the contents of DATA/
++	bool findGame() {
++		static const char *kDataFile = "DATA/PLAYER.INI";
++		static const char *kFile = "PLAYER.INI";
++		for (int pass = 0; pass < 2; ++pass) {
++			const char *name = (pass == 0) ? kDataFile : kFile;
++			for (int i = 0; i < _fileCount; ++i) {
++				const int len = strlen(_fileList[i]) - strlen(name);
++				if (endsWith(_fileList[i], name) && (len == 0 || _fileList[i][len - 1] == '/')) {
++					snprintf(_gamePath, sizeof(_gamePath), "%.*s", len, _fileList[i]);
++					_hasDataDir = (pass == 0);
++					return true;
++				}
++			}
++			if (pass == 0) {
++				static const char *exts[] = { ".iso", ".img", ".bin", ".cdr", 0 };
++				for (int i = 0; i < _fileCount; ++i) {
++					for (int j = 0; exts[j]; ++j) {
++						if (endsWith(_fileList[i], exts[j])) {
++							char path[MAXPATHLEN];
++							snprintf(path, sizeof(path), "%s/%s", _dir, _fileList[i]);
++							if (_discImage.open(path)) {
++								if (_discImage.find(kDataFile)) {
++									debug(kDebug_INFO, "Using disc image '%s'", path);
++									return true;
++								}
++								_discImage.close();
++							}
++							break;
++						}
++					}
++				}
++			}
++		}
++		return false;
++	}
++	File *openFile(const char *name) const {
++		if (_discImage._fd >= 0) {
++			const DiscImage::Entry *entry = _discImage.find(name);
++			return entry ? new DiscImageFile(&_discImage, entry) : 0;
++		}
++		if (!_hasDataDir && strncasecmp(name, "DATA/", 5) == 0) {
++			name += 5;
++		}
++		char path[MAXPATHLEN];
++		snprintf(path, sizeof(path), "%s%s", _gamePath, name);
++		const char *found = findPath(path);
++		if (found) {
++			snprintf(path, sizeof(path), "%s/%s", _dir, found);
++			File *fp = new StdioFile;
++			if (fp->open(path, "rb")) {
++				return fp;
++			}
++			delete fp;
++		}
++		return 0;
++	}
+ 	void buildFileListFromDirectory(const char *dir) {
+ 		DIR *d = opendir(dir);
+ 		if (d) {
+@@ -173,6 +432,7 @@ struct FileSystem {
+ 		}
+ 	}
+ 	void setDataDirectory(const char *dir) {
++		_dir = dir;
+ 		_filePathSkipLen = strlen(dir) + 1;
+ 		buildFileListFromDirectory(dir);
+ 		debug(kDebug_FILE, "FileSystem::setDataDirectory('%s') %d files", dir, _fileCount);
+@@ -232,14 +492,18 @@ static File *fileOpenIntern(const char *fileName, int fileType, const char *pref
+ 	strcpy(filePath, prefixPath);
+ 	fileMakeFilePath(fileName, fileType, _fileLanguage, filePath);
+ 	debug(kDebug_FILE, "fileOpenIntern() path '%s'", filePath);
+-	const char *path = _fileSystem->findPath(filePath);
+-	if (path) {
+-		snprintf(filePath, sizeof(filePath), "%s/%s", g_fileDataPath, path);
++	if (fileType == kFileType_RUNTIME) {
++		// a DELPHINE.INI next to the saves replaces the one of the game
++		char path[MAXPATHLEN];
++		snprintf(path, sizeof(path), "%s/%s", g_fileSavePath, fileName);
+ 		File *fp = new StdioFile;
+-		if (!fp->open(filePath, "rb")) {
+-			delete fp;
+-			fp = 0;
++		if (fp->open(path, "rb")) {
++			return fp;
+ 		}
++		delete fp;
++	}
++	File *fp = _fileSystem->openFile(filePath);
++	if (fp) {
+ 		return fp;
+ 	}
+ 	// on the original CD-ROM, the TEXT/ and VOICE/ directories are under DATA/.
+@@ -281,10 +545,11 @@ bool fileInit(int language, int voice, const char *dataPath, const char *savePat
+ 	g_fileSavePath = savePath;
+ 	_fileSystem = new FileSystem;
+ 	_fileSystem->setDataDirectory(dataPath);
+-	bool ret = fileExists("player.ini", kFileType_DATA);
+-	if (ret) {
+-		g_isDemo = fileExists("ddtitle.cin", kFileType_DATA);
++	bool ret = _fileSystem->findGame() && fileExists("player.ini", kFileType_DATA);
++	if (!ret) {
++		return false;
+ 	}
++	g_isDemo = fileExists("ddtitle.cin", kFileType_DATA);
+ 	File *fp = fileOpen("level1.obj", 0, kFileType_DATA, true);
+ 	if (fp) {
+ 		g_level1ObjCrc = fileCrc32(fp);
+diff --git a/game.cpp b/game.cpp
+index 50ef07c..7a6ce33 100644
+--- a/game.cpp
++++ b/game.cpp
+@@ -1116,9 +1116,9 @@ void Game::init() {
+ 	const int midiType = _params.sf2 ? MIDI_AWE32 : MIDI_GUS;
+ 	if (midiType == MIDI_GUS) {
+ 		_res.loadCustomGUS();
+-		_snd._mix._xmiPlayer = XmiPlayer_WildMidi_create(&_res);
++		_snd._mix._xmiPlayer = XmiPlayer_WildMidi_create(&_res, 0);
+ 	} else {
+-		_snd._mix._xmiPlayer = XmiPlayer_FluidSynth_create(_params.sf2);
++		_snd._mix._xmiPlayer = XmiPlayer_WildMidi_create(&_res, _params.sf2);
+ 	}
+ 	_snd._mix.setSoundVolume(_res._userConfig.soundOn ? _res._userConfig.soundVolume : 0);
+ 	_snd._mix.setMusicVolume(_res._userConfig.musicOn ? _res._userConfig.musicVolume : 0);
+diff --git a/main.cpp b/main.cpp
+index fc6caff..5d657c3 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -7,6 +7,10 @@
+ #include <ctype.h>
+ #include <stdio.h>
+ #include <string.h>
++#ifdef __APPLE__
++#include <sys/param.h>
++#include <unistd.h>
++#endif
+ #include "stub.h"
+ 
+ const char *g_caption = "Fade2Black/OpenGL";
+@@ -28,7 +32,11 @@ static int gSaveSlot = 1;
+ 
+ static const int kTickDuration = 50;
+ 
++#ifdef __APPLE__
++static char kControlsCfg[MAXPATHLEN]; // in the Application Support directory
++#else
+ static const char *kControlsCfg = "controls.cfg";
++#endif
+ 
+ static const int kJoystickDefaultIndex = 0;
+ static const int kJoystickCommitValue = 16384;
+@@ -248,6 +256,10 @@ static void setupAudio(GameStub *stub) {
+ 
+ static void setAspectRatio(int w, int h) {
+ 	const float currentAspectRatio = w / (float)h;
++	_aspectRatio[0] = 0.;
++	_aspectRatio[1] = 0.;
++	_aspectRatio[2] = 1.;
++	_aspectRatio[3] = 1.;
+ 	// pillar box
+ 	if (currentAspectRatio > gAspectRatio) {
+ 		const float inset = 1. - gAspectRatio / currentAspectRatio;
+@@ -276,7 +288,119 @@ static int transformPointerY(int y) {
+ 	return int((y - _aspectRatio[1] * gWindowH) * 200 / (_aspectRatio[3] * gWindowH));
+ }
+ 
++#ifdef __APPLE__
++
++// The game files, settings and saves are in ~/Library/Application Support/FadeToBlack
++static const char *_supportPath;
++
++static const char *kConfigFile = "f2bgl.cfg";
++
++// give the player a copy of a settings file to edit
++static void copyDefaultFile(const char *name) {
++	char src[MAXPATHLEN], dst[MAXPATHLEN];
++	snprintf(dst, sizeof(dst), "%s/%s", _supportPath, name);
++	if (access(dst, F_OK) == 0) {
++		return;
++	}
++	char *basePath = SDL_GetBasePath();
++	snprintf(src, sizeof(src), "%s%s", basePath ? basePath : "", name);
++	SDL_free(basePath);
++	FILE *in = fopen(src, "rb");
++	if (!in) {
++		return;
++	}
++	FILE *out = fopen(dst, "wb");
++	if (out) {
++		char buf[4096];
++		size_t count;
++		while ((count = fread(buf, 1, sizeof(buf), in)) > 0) {
++			fwrite(buf, 1, count, out);
++		}
++		fclose(out);
++	}
++	fclose(in);
++}
++
++// The settings file has command line options, one per line and without the
++// dashes. They come before the actual ones, which take precedence.
++static void setupArgs(int *argc, char ***argv) {
++	char *path = SDL_GetPrefPath("", "FadeToBlack"); // creates it
++	if (!path) {
++		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_caption, "Unable to create the folder \"FadeToBlack\" in Application Support.", 0);
++		exit(1);
++	}
++	const size_t pathLen = strlen(path);
++	if (pathLen > 1 && path[pathLen - 1] == '/') {
++		path[pathLen - 1] = 0;
++	}
++	_supportPath = path;
++	copyDefaultFile(kConfigFile);
++	copyDefaultFile("controls.cfg");
++	snprintf(kControlsCfg, sizeof(kControlsCfg), "%s/controls.cfg", _supportPath);
++
++	static const int kMaxConfigArgs = 64;
++	char **args = (char **)calloc(*argc + kMaxConfigArgs + 3, sizeof(char *));
++	int count = 0;
++	args[count++] = (*argv)[0];
++	SDL_asprintf(&args[count++], "--datapath=%s", _supportPath);
++	SDL_asprintf(&args[count++], "--savepath=%s", _supportPath);
++	char buf[MAXPATHLEN];
++	snprintf(buf, sizeof(buf), "%s/%s", _supportPath, kConfigFile);
++	FILE *fp = fopen(buf, "r");
++	if (fp) {
++		for (int i = 0; i < kMaxConfigArgs && fgets(buf, sizeof(buf), fp); ) {
++			char *p = buf;
++			while (isspace((unsigned char)*p)) {
++				++p;
++			}
++			int len = strlen(p);
++			while (len > 0 && isspace((unsigned char)p[len - 1])) {
++				p[--len] = 0;
++			}
++			if (len == 0 || *p == '#') {
++				continue;
++			}
++			static const char *kSoundFont = "soundfont=";
++			const int soundFontLen = strlen(kSoundFont);
++			if (strncmp(p, kSoundFont, soundFontLen) == 0 && p[soundFontLen] != '/') {
++				SDL_asprintf(&args[count++], "--%s%s/%s", kSoundFont, _supportPath, p + soundFontLen);
++			} else {
++				SDL_asprintf(&args[count++], "--%s", p);
++			}
++			++i;
++		}
++		fclose(fp);
++	}
++	for (int i = 1; i < *argc; ++i) {
++		args[count++] = (*argv)[i];
++	}
++	args[count] = 0;
++	*argc = count;
++	*argv = args;
++}
++
++static void showMissingDataMessage() {
++	char buf[MAXPATHLEN + 512];
++	snprintf(buf, sizeof(buf),
++		"f2bgl needs the files of the original Fade to Black for DOS.\n\n"
++		"Copy the DATA folder of the game's CD-ROM, or an image of the disc (.iso, .img or .bin), into this folder, then open f2bgl again:\n\n%s\n\n"
++		"An installed copy of the game is not enough, most of its files stay on the CD-ROM.", _supportPath);
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Fade to Black files not found", buf, 0);
++}
++
++#endif
++
++static void initGL(GameStub *stub, SDL_Window *window) {
++	int w, h;
++	SDL_GL_GetDrawableSize(window, &w, &h);
++	setAspectRatio(w, h);
++	stub->initGL(w, h, _aspectRatio);
++}
++
+ int main(int argc, char *argv[]) {
++#ifdef __APPLE__
++	setupArgs(&argc, &argv);
++#endif
+ 	GameStub *stub = GameStub_create();
+ 	if (!stub) {
+ 		return -1;
+@@ -296,6 +420,19 @@ int main(int argc, char *argv[]) {
+ 	gAspectRatio = stub->getAspectRatio(widescreen);
+ 	gWindowH = gWindowW / gAspectRatio;
+ 	int flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
++#ifdef __APPLE__
++	flags |= SDL_WINDOW_ALLOW_HIGHDPI;
++	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
++	// largest multiple of 320x240 that leaves some room on the desktop
++	SDL_Rect bounds;
++	if (SDL_GetDisplayUsableBounds(0, &bounds) == 0) {
++		while (gScale < 8 && (gScale + 1) * kDefaultW / 2 <= bounds.w * 9 / 10 && (gScale + 1) * kDefaultH / 2 <= bounds.h * 9 / 10) {
++			++gScale;
++		}
++		gWindowW = kDefaultW * gScale / 2;
++		gWindowH = kDefaultH * gScale / 2;
++	}
++#endif
+ 	if (displayMode != kDisplayModeWindow) {
+ 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 	}
+@@ -309,16 +446,16 @@ int main(int argc, char *argv[]) {
+ 		SDL_FreeSurface(icon);
+ 	}
+ 	SDL_GetWindowSize(window, &gWindowW, &gWindowH);
+-	_aspectRatio[0] = 0.;
+-	_aspectRatio[1] = 0.;
+-	_aspectRatio[2] = 1.;
+-	_aspectRatio[3] = 1.;
+ 	setAspectRatio(gWindowW, gWindowH);
+ 	SDL_GLContext glcontext = SDL_GL_CreateContext(window);
+ 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+ 	SDL_GL_SetSwapInterval(1);
+ 	ret = stub->init();
+ 	if (ret != 0) {
++#ifdef __APPLE__
++		SDL_DestroyWindow(window);
++		showMissingDataMessage();
++#endif
+ 		return ret;
+ 	}
+ 	setupKeyMap();
+@@ -351,7 +488,7 @@ int main(int argc, char *argv[]) {
+ 			}
+ 		}
+ 	}
+-	stub->initGL(gWindowW, gWindowH, _aspectRatio);
++	initGL(stub, window);
+ 	bool quitGame = false;
+ 	bool paused = false;
+ 	while (1) {
+@@ -367,8 +504,13 @@ int main(int argc, char *argv[]) {
+ 			case SDL_WINDOWEVENT:
+ 				switch (ev.window.event) {
+ 				case SDL_WINDOWEVENT_RESIZED:
+-					w = ev.window.data1;
+-					h = ev.window.data2;
++					// the window already has the new size
++					w = gWindowW = ev.window.data1;
++					h = gWindowH = ev.window.data2;
++					initGL(stub, window);
++					break;
++				case SDL_WINDOWEVENT_SIZE_CHANGED: // or moved to a display with another scale
++					initGL(stub, window);
+ 					break;
+ 				case SDL_WINDOWEVENT_FOCUS_GAINED:
+ 				case SDL_WINDOWEVENT_FOCUS_LOST:
+@@ -378,6 +520,14 @@ int main(int argc, char *argv[]) {
+ 				}
+ 				break;
+ 			case SDL_KEYUP:
++#ifdef __APPLE__
++				if ((ev.key.keysym.mod & KMOD_GUI) != 0 && gKeyScancodeMap[ev.key.keysym.scancode] == 0) {
++					break; // menu shortcuts
++				}
++				if (ev.key.keysym.sym == SDLK_q) {
++					break; // Command-Q quits, not Q
++				}
++#endif
+ 				if (gKeyScancodeMap[ev.key.keysym.scancode] != 0) {
+ 					stub->queueKeyInput(gKeyScancodeMap[ev.key.keysym.scancode], 0);
+ 				} else {
+@@ -435,6 +585,18 @@ int main(int argc, char *argv[]) {
+ 				}
+ 				break;
+ 			case SDL_KEYDOWN:
++#ifdef __APPLE__
++				if (ev.key.keysym.sym == SDLK_RETURN && (ev.key.keysym.mod & (KMOD_GUI | KMOD_ALT)) != 0) {
++					if (ev.key.repeat == 0) {
++						const bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
++						SDL_SetWindowFullscreen(window, fullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
++					}
++					break;
++				}
++				if ((ev.key.keysym.mod & KMOD_GUI) != 0) {
++					break; // menu shortcuts
++				}
++#endif
+ 				if (gKeyScancodeMap[ev.key.keysym.scancode] != 0) {
+ 					stub->queueKeyInput(gKeyScancodeMap[ev.key.keysym.scancode], 1);
+ 				}
+@@ -525,7 +687,7 @@ int main(int argc, char *argv[]) {
+ 			gWindowW = w;
+ 			gWindowH = h;
+ 			SDL_SetWindowSize(window, gWindowW, gWindowH);
+-			stub->initGL(gWindowW, gWindowH, _aspectRatio);
++			initGL(stub, window);
+ 		}
+ 		if (!paused) {
+ 			const unsigned int ticks = SDL_GetTicks();
+diff --git a/menu.cpp b/menu.cpp
+index bc0c870..b70a784 100644
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -83,12 +83,21 @@ void Game::initMenu() {
+ 	// current game state screenshot
+ 	_saveLoadTexture.data = _render->captureScreen(&_saveLoadTexture.w, &_saveLoadTexture.h);
+ 	_render->prepareTextureRgb(_saveLoadTexture.data, _saveLoadTexture.w, _saveLoadTexture.h, kSaveLoadTexKey + texIndexLut[0]);
++	// keep a copy, the buffer is freed if the window is resized
++	const int screenshotSize = _saveLoadTexture.w * _saveLoadTexture.h * 4;
++	uint8_t *screenshotData = (uint8_t *)malloc(screenshotSize);
++	if (screenshotData) {
++		memcpy(screenshotData, _saveLoadTexture.data, screenshotSize);
++	}
++	_saveLoadTexture.data = screenshotData;
+ 
+ 	_snd.playMidi("savemap.xmi");
+ 	_resumeMusic = true;
+ }
+ 
+ void Game::finiMenu() {
++	free((void *)_saveLoadTexture.data);
++	_saveLoadTexture.data = 0;
+ 	for (int i = 0; i < kSaveLoadSlots; ++i) {
+ 		_render->releaseTexture(kSaveLoadTexKey + i); // should be texIndexLut[i] but equivalent as the loop iterates from 0 to 7
+ 		free(_saveLoadSlots[i].screenshotData);
+@@ -257,7 +266,9 @@ bool Game::doMenu() {
+ 					saveGameState(_saveLoadSlots[saveSlot].num);
+ 					char filename[32];
+ 					snprintf(filename, sizeof(filename), kMenuFnTga_s, saveSlot);
+-					saveTGA(filename, _saveLoadTexture.data, _saveLoadTexture.w, _saveLoadTexture.h, true);
++					if (_saveLoadTexture.data) {
++						saveTGA(filename, _saveLoadTexture.data, _saveLoadTexture.w, _saveLoadTexture.h, true);
++					}
+ 					// game state saved, return to the game
+ 					setGameStateSave(saveSlot);
+ 					return false;
+diff --git a/render.cpp b/render.cpp
+index 1b82b7f..326cf6d 100644
+--- a/render.cpp
++++ b/render.cpp
+@@ -203,14 +203,23 @@ void Render::flushCachedTextures() {
+ }
+ 
+ void Render::resizeScreen(int w, int h, float *p, int fov) {
+-	_w = w;
+-	_h = h;
+-	_aspectRatio = p[2] / p[3];
+ 	_fov = fov / 360.;
+-	_viewport.x = 0;
+-	_viewport.y = 0;
+-	_viewport.w = w;
+-	_viewport.h = h;
++	if (fov != 0) { // fill the screen
++		_aspectRatio = p[2] / p[3];
++		_viewport.x = 0;
++		_viewport.y = 0;
++		_viewport.w = w;
++		_viewport.h = h;
++	} else {
++		// keep the whole 4:3 picture, the engine does not draw anything beyond it
++		_aspectRatio = 1.;
++		_viewport.x = (int)(p[0] * w + .5);
++		_viewport.y = (int)(p[1] * h + .5);
++		_viewport.w = (int)(p[2] * w + .5);
++		_viewport.h = (int)(p[3] * h + .5);
++	}
++	_w = _viewport.w;
++	_h = _viewport.h;
+ 	_viewport.changed = true;
+ 	free(_screenshotBuf);
+ 	_screenshotBuf = 0;
+@@ -700,7 +709,7 @@ const uint8_t *Render::captureScreen(int *w, int *h) {
+ 		_screenshotBuf = (uint8_t *)calloc(_w * _h, 4);
+ 	}
+ 	if (_screenshotBuf) {
+-		glReadPixels(0, 0, _w, _h, GL_RGBA, GL_UNSIGNED_BYTE, _screenshotBuf);
++		glReadPixels(_viewport.x, _viewport.y, _w, _h, GL_RGBA, GL_UNSIGNED_BYTE, _screenshotBuf);
+ 		*w = _w;
+ 		*h = _h;
+ 	}
+diff --git a/resource.cpp b/resource.cpp
+index 8ad4bb6..6cc79f5 100644
+--- a/resource.cpp
++++ b/resource.cpp
+@@ -829,15 +829,41 @@ static int convertParameterPlayLevel(const char *value) {
+ 	return kSkillNormal;
+ }
+ 
++// settings of the CD-ROM, used if DELPHINE.INI is missing
++static const char *kDefaultDelphineINI =
++	"NOISE_VOLUME 97\n"
++	"MUSIC_VOLUME 80\n"
++	"VOICE_VOLUME 110\n"
++	"MUSIC ON\n"
++	"SOUND ON\n"
++	"VOICE ON\n"
++	"LIGHT_COEF 256\n"
++	"ICON_LR_MOVE_X 92\n"
++	"ICON_LR_MOVE_Y 125\n"
++	"ICON_LR_STEP_X 166\n"
++	"ICON_LR_STEP_Y 157\n"
++	"ICON_LR_TOOLS_X 306\n"
++	"ICON_LR_TOOLS_Y 13\n"
++	"ICON_LR_INV_X 6\n"
++	"ICON_LR_INV_Y 140\n"
++	"ICON_LR_CAB_X 154\n"
++	"ICON_LR_CAB_Y 152\n"
++	"ICON_LR_SCAN_X 100\n"
++	"ICON_LR_SCAN_Y 100\n"
++	"PLAY_LEVEL NORMAL\n";
++
+ void Resource::loadDelphineINI() {
+ 	int dataSize;
+-	File *fp = fileOpen("DELPHINE.INI", &dataSize, kFileType_RUNTIME);
+-
+-	char *iniData = ALLOC<char>(dataSize + 1);
+-	fileRead(fp, iniData, dataSize);
+-	iniData[dataSize] = '\0';
+-
+-	fileClose(fp);
++	char *iniData;
++	File *fp = fileOpen("DELPHINE.INI", &dataSize, kFileType_RUNTIME, false);
++	if (fp) {
++		iniData = ALLOC<char>(dataSize + 1);
++		fileRead(fp, iniData, dataSize);
++		iniData[dataSize] = '\0';
++		fileClose(fp);
++	} else {
++		iniData = strdup(kDefaultDelphineINI);
++	}
+ 
+ 	struct {
+ 		const char *name;
+diff --git a/sound.cpp b/sound.cpp
+index ce5130f..123c48f 100644
+--- a/sound.cpp
++++ b/sound.cpp
+@@ -46,6 +46,7 @@ static const char *getSngName(int type) {
+ 	case MIDI_GUS:
+ 		if (!g_isDemo) {
+ 			name = "GUS";
++			break;
+ 		}
+ 		// fall-through
+ 	default:
+diff --git a/stub.h b/stub.h
+index 524b791..83b94b1 100644
+--- a/stub.h
++++ b/stub.h
+@@ -6,6 +6,8 @@
+ #ifndef STUB_H__
+ #define STUB_H__
+ 
++#include <stdint.h>
++
+ struct StubMixProc {
+ 	void (*proc)(void *data, uint8_t *buf, int size);
+ 	void *data;
+diff --git a/util.cpp b/util.cpp
+index f0e0e63..870997d 100644
+--- a/util.cpp
++++ b/util.cpp
+@@ -7,6 +7,9 @@
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+ #endif
++#ifdef __APPLE__
++#include <SDL.h>
++#endif
+ #include "util.h"
+ 
+ int g_utilDebugMask = 0;
+@@ -88,6 +91,9 @@ void error(const char *msg, ...) {
+ 	fflush(stdout);
+ #ifdef _WIN32
+ 	MessageBox(0, buf, g_caption, MB_ICONERROR);
++#endif
++#ifdef __APPLE__
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_caption, buf, 0);
+ #endif
+ 	exit(-1);
+ }
+diff --git a/xmiplayer.cpp b/xmiplayer.cpp
+index 28e9fb1..469f7b0 100644
+--- a/xmiplayer.cpp
++++ b/xmiplayer.cpp
+@@ -1,5 +1,4 @@
+ 
+-#include <sys/param.h>
+ #include "resource.h"
+ #include "file.h"
+ #include "xmiplayer.h"
+@@ -10,31 +9,76 @@
+ 
+ #include <wildmidi_lib.h>
+ 
++static const char *kConfigName = "wildmidi.cfg";
++
++static Resource *_configResource;
++
+ // convert drivers/custom.gus to wildmidi configuration file
+-static void writeConfigurationFile(File *fp, Resource *res) {
+-	fileWriteLine(fp, "\ndir %s/DATA/DRIVERS\n\n", g_fileDataPath);
+-	fileWriteLine(fp, "\nbank 0\n\n");
+-	for (int i = 0; i < 128; ++i) {
+-		if (res->_gusPatches[i][0]) {
+-			fileWriteLine(fp, "%3d\t%s.pat\n", i, res->_gusPatches[i]);
++static char *createConfiguration(Resource *res, uint32_t *size) {
++	static const int kConfigSize = 16384;
++	char *buf = (char *)calloc(1, kConfigSize);
++	if (buf) {
++		int len = snprintf(buf, kConfigSize, "bank 0\n");
++		for (int i = 0; i < 256; ++i) {
++			if (i == 128) {
++				len += snprintf(buf + len, kConfigSize - len, "drumset 0\n");
++			}
++			if (res->_gusPatches[i][0]) {
++				len += snprintf(buf + len, kConfigSize - len, "%d %s.pat\n", i & 127, res->_gusPatches[i]);
++			}
++			assert(len < kConfigSize);
+ 		}
++		*size = len;
+ 	}
+-	fileWriteLine(fp, "\ndrumset 0\n\n");
+-	for (int i = 128; i < 256; ++i) {
+-		if (res->_gusPatches[i][0]) {
+-			fileWriteLine(fp, "%3d\t%s.pat\n", i - 128, res->_gusPatches[i]);
++	return buf;
++}
++
++// WildMidi reads its files with these: the configuration is created in memory
++// and the patches can be in a disc image
++static void *allocateFile(const char *name, uint32_t *size) {
++	if (strcmp(name, kConfigName) == 0) {
++		return createConfiguration(_configResource, size);
++	}
++	char *buf = 0;
++	if (_configResource) {
++		int dataSize = 0;
++		File *fp = fileOpen(name, &dataSize, kFileType_DRIVERS, false);
++		if (fp) {
++			buf = (char *)calloc(1, dataSize + 1);
++			if (buf) {
++				*size = fileRead(fp, buf, dataSize);
++			}
++			fileClose(fp);
++		}
++	} else { // SoundFont
++		FILE *fp = fopen(name, "rb");
++		if (fp) {
++			fseek(fp, 0, SEEK_END);
++			const long dataSize = ftell(fp);
++			fseek(fp, 0, SEEK_SET);
++			buf = (dataSize < 0) ? 0 : (char *)calloc(1, dataSize + 1);
++			if (buf) {
++				*size = fread(buf, 1, dataSize, fp);
++			}
++			fclose(fp);
+ 		}
+ 	}
++	return buf;
++}
++
++static void freeFile(void *p) {
++	free(p);
+ }
+ 
+ struct XmiPlayer_WildMidi : XmiPlayer {
+ 
+ 	Resource *_res;
++	const char *_sf2;
+ 	midi *_midiHandle;
+ 	uint8_t *_midiBuffer;
+ 
+-	XmiPlayer_WildMidi(Resource *res)
+-		: _res(res) {
++	XmiPlayer_WildMidi(Resource *res, const char *sf2)
++		: _res(res), _sf2(sf2) {
+ 		_midiHandle = 0;
+ 		_midiBuffer = 0;
+ 	}
+@@ -53,16 +97,6 @@ struct XmiPlayer_WildMidi : XmiPlayer {
+ 	}
+ 
+ 	virtual void setRate(int mixingRate) {
+-		static const char *fname = "wildmidi.cfg";
+-		char path[MAXPATHLEN];
+-		snprintf(path, sizeof(path), "%s/%s", g_fileSavePath, fname);
+-		if (!fileExists(fname, kFileType_CONFIG)) {
+-			File *fp = fileOpen(fname, 0, kFileType_CONFIG, false);
+-			if (fp) {
+-				writeConfigurationFile(fp, _res);
+-				fileClose(fp);
+-			}
+-		}
+ 		//
+ 		// Enabling 'enhanced resampling' option will make the WildMidi code
+ 		// occupying most of the CPU time when playing (tested on 0.4.2).
+@@ -73,7 +107,10 @@ struct XmiPlayer_WildMidi : XmiPlayer {
+ 		// 197,166,524  /build/glibc-MECilU/glibc-2.24/math/../sysdeps/ieee754/dbl-64/s_sin.c:__sin_avx [/lib/x86_64-linux-gnu/libm-2.24.so]
+ 		//
+ 		const int options = 0; // WM_MO_REVERB | WM_MO_ENHANCED_RESAMPLING;
+-		const int ret = WildMidi_Init(path, mixingRate, options);
++		const char *path = _sf2 ? _sf2 : kConfigName;
++		_configResource = _sf2 ? 0 : _res;
++		static struct _WM_VIO callbacks = { allocateFile, freeFile };
++		const int ret = WildMidi_InitVIO(&callbacks, path, mixingRate, options);
+ 		debug(kDebug_XMIDI, "WildMidi_Init() path '%s' ret %d", path, ret);
+ 		if (ret != 0) {
+ 			const char *err = WildMidi_GetError();
+@@ -112,356 +149,6 @@ struct XmiPlayer_WildMidi : XmiPlayer {
+ 	}
+ };
+ 
+-XmiPlayer *XmiPlayer_WildMidi_create(Resource *res) {
+-	return new XmiPlayer_WildMidi(res);
+-}
+-
+-//
+-// FluidSynth
+-//
+-
+-#include <fluidsynth.h>
+-
+-struct XmiEvent {
+-	int deltaTime;
+-	uint8_t command;
+-	uint8_t param1;
+-	uint8_t param2;
+-};
+-
+-static int compareXmiEvent(const void *p1, const void *p2) {
+-	const XmiEvent *event1 = (const XmiEvent *)p1;
+-	const XmiEvent *event2 = (const XmiEvent *)p2;
+-	return event1->deltaTime - event2->deltaTime;
+-}
+-
+-struct XmiParser {
+-
+-	enum {
+-		kMaxXmiEventsCount = 24576
+-	};
+-
+-	XmiEvent _events[kMaxXmiEventsCount];
+-	int _eventsCount;
+-	int _ticks;
+-
+-	const uint8_t *_data;
+-	int _dataOffset;
+-	int _dataSize;
+-
+-	XmiParser() {
+-		memset(&_events, 0, sizeof(_events));
+-		_eventsCount = 0;
+-		_ticks = 0;
+-	}
+-
+-	uint32_t readVLQ() {
+-		uint32_t value = 0;
+-		for (int i = 0; i < 4 && _dataOffset < _dataSize; ++i) {
+-			const int b = _data[_dataOffset++];
+-			value = (value << 7) | (b & 0x7F);
+-			if (!(b & 0x80)) {
+-				break;
+-			}
+-		}
+-		return value;
+-	}
+-
+-	bool readTag(const char *tag) {
+-		const bool matches = memcmp(_data + _dataOffset, tag, strlen(tag)) == 0;
+-		if (!matches) {
+-			warning("XMI tag '%s' not found, offset 0x%x", tag, _dataOffset);
+-		}
+-		_dataOffset += strlen(tag);
+-		return matches;
+-	}
+-
+-	void parseXmi_TIMB(int len) {
+-		const int timbresCount = READ_LE_UINT16(_data + _dataOffset); _dataOffset += 2;
+-		for (int i = 0; i < timbresCount; ++i) {
+-			// patch = _data[_dataOffset];
+-			// bank = _data[_dataOffset + 1];
+-			_dataOffset += 2;
+-		}
+-	}
+-
+-	void parseXmi_EVNT(int len) {
+-		const int endOffset = _dataOffset + len;
+-		while (_dataOffset < endOffset) {
+-			int intervalCounter = 0;
+-			int b = _data[_dataOffset++];
+-			while ((b & 0x80) == 0) {
+-				intervalCounter += b;
+-				b = _data[_dataOffset++];
+-				if (_dataOffset >= endOffset) {
+-					return;
+-				}
+-			}
+-			_ticks += intervalCounter;
+-			const int command = b;
+-			debug(kDebug_XMIDI, "delta %d event 0x%x (cmd 0x%x channel 0x%x)", intervalCounter, command, command >> 4, command & 15);
+-			if (_eventsCount >= kMaxXmiEventsCount) {
+-				warning("Maximum number of MIDI events, count %d", _eventsCount);
+-				return;
+-			}
+-			XmiEvent *event = &_events[_eventsCount++];
+-			event->deltaTime = _ticks;
+-			event->command = command;
+-			switch (command & 0xF0) {
+-			case 0x80: // __note_off
+-				event->param1 = _data[_dataOffset++];
+-				event->param2 = _data[_dataOffset++];
+-				debug(kDebug_XMIDI, "NoteOff %d %d", event->param1, event->param2);
+-				break;
+-			case 0x90: // __note_on
+-				event->param1 = _data[_dataOffset++];
+-				event->param2 = _data[_dataOffset++];
+-				{ // hanging note
+-					const int interval = readVLQ();
+-					debug(kDebug_XMIDI, "NoteOn %d %d %d", event->param1, event->param2, interval);
+-					if (_eventsCount >= kMaxXmiEventsCount) {
+-						warning("Maximum number of MIDI events, count %d", _eventsCount);
+-						return;
+-					}
+-					XmiEvent *eventNoteOff = &_events[_eventsCount++];
+-					eventNoteOff->deltaTime = _ticks + interval;
+-					eventNoteOff->command = 0x80 | (command & 0xF);
+-					eventNoteOff->param1 = event->param1;
+-					eventNoteOff->param2 = 0;
+-				}
+-				break;
+-			case 0xB0: // _ctrl_change
+-				event->param1 = _data[_dataOffset++];
+-				event->param2 = _data[_dataOffset++];
+-				debug(kDebug_XMIDI, "ControlChange %d %d", event->param1, event->param2);
+-				break;
+-			case 0xC0: // __prg_change
+-				event->param1 = _data[_dataOffset++];
+-				debug(kDebug_XMIDI, "ProgramChange %d", event->param1);
+-				break;
+-			case 0xE0: // __pitch_wheel
+-				event->param1 = _data[_dataOffset++];
+-				event->param2 = _data[_dataOffset++];
+-				debug(kDebug_XMIDI, "PitchWheel %d %d", event->param1, event->param2);
+-				break;
+-			case 0xF0: // __sysex
+-				if ((command & 0xF) == 0xF) {
+-					const int type = _data[_dataOffset++];
+-					const int len = readVLQ();
+-					debug(kDebug_XMIDI, "SysEx type 0x%x length %d", type, len);
+-					if (type == 0x2F) { // EndOfTrack
+-						return;
+-					}
+-					_dataOffset += len;
+-					break;
+-				}
+-				// fall-through
+-			default:
+-				warning("Unhandled XMI command 0x%x offset 0x%x", command, _dataOffset);
+-				break;
+-			}
+-		}
+-	}
+-
+-	enum {
+-		kStage_INFO,
+-		kStage_CAT
+-	};
+-
+-	int parseXmiTags(int stage) {
+-		char tag[4];
+-		memcpy(tag, _data + _dataOffset, sizeof(tag)); _dataOffset += sizeof(tag);
+-		const int len = READ_BE_UINT32(_data + _dataOffset); _dataOffset += 4;
+-		debug(kDebug_XMIDI, "Found XMI tag '%c%c%c%c', len %d", tag[0], tag[1], tag[2], tag[3], len);
+-		switch (stage) {
+-		case kStage_INFO:
+-			if (memcmp(tag, "INFO", 4) == 0) {
+-				const int numTracks = READ_LE_UINT16(_data + _dataOffset);
+-				if (numTracks != 1) {
+-					warning("Unhandled XMI numTracks %d", numTracks);
+-				}
+-				_dataOffset += len;
+-				break;
+-			}
+-			// fall-through
+-		case kStage_CAT:
+-			if (memcmp(tag, "TIMB", 4) == 0) {
+-				parseXmi_TIMB(len);
+-				break;
+-			}
+-			if (memcmp(tag, "EVNT", 4) == 0) {
+-				parseXmi_EVNT(len);
+-				qsort(_events, _eventsCount, sizeof(XmiEvent), compareXmiEvent);
+-				break;
+-			}
+-			// fall-through
+-		default:
+-			warning("Unhandled XMI tag '%c%c%c%c' stage %d offset 0x%x", tag[0], tag[1], tag[2], tag[3], stage, _dataOffset);
+-			_dataOffset += len;
+-			break;
+-		}
+-	        return 8 + len;
+-	}
+-
+-	void loadXmi(const uint8_t *data, int dataSize) {
+-		_data = data;
+-		_dataOffset = 0;
+-		_dataSize = dataSize;
+-
+-		_eventsCount = 0;
+-		_ticks = 0;
+-
+-		readTag("FORM");
+-		int formLen = READ_BE_UINT32(_data + _dataOffset); _dataOffset += 4;
+-		int offset = 0;
+-		readTag("XDIR"); offset += 4;
+-		while (offset < formLen) {
+-			offset += parseXmiTags(kStage_INFO);
+-		}
+-		readTag("CAT ");
+-		const int catLen = READ_BE_UINT32(_data + _dataOffset); _dataOffset += 4;
+-		offset = 0;
+-		readTag("XMID"); offset += 4;
+-		while (offset < catLen) {
+-			readTag("FORM");
+-			formLen = READ_BE_UINT32(_data + _dataOffset); _dataOffset += 4;
+-			readTag("XMID");
+-			int offset2 = 4;
+-			while (offset2 < formLen) {
+-				offset2 += parseXmiTags(kStage_CAT);
+-			}
+-			offset += formLen + 8;
+-		}
+-	}
+-};
+-
+-struct XmiPlayer_FluidSynth : XmiPlayer {
+-
+-	const char *_sf2;
+-
+-	XmiParser _xmiParser;
+-
+-	fluid_settings_t *_fluidSettings;
+-	fluid_synth_t *_fluidSynth;
+-	int _soundFont;
+-
+-	int _samplesPerTick;
+-	int _tickDuration;
+-
+-	int _samplesLeft;
+-	int _currentTick;
+-	int _currentXmiEvent;
+-
+-	XmiPlayer_FluidSynth(const char *sf2)
+-		: _sf2(sf2) {
+-		_fluidSettings = 0;
+-		_fluidSynth = 0;
+-
+-		_soundFont = -1;
+-
+-		_samplesPerTick = 0;
+-		_tickDuration = 0;
+-	}
+-
+-	~XmiPlayer_FluidSynth() {
+-		if (_fluidSynth) {
+-			delete_fluid_synth(_fluidSynth);
+-		}
+-		if (_fluidSettings) {
+-			delete_fluid_settings(_fluidSettings);
+-		}
+-		if (!(_soundFont < 0)) {
+-			fluid_synth_sfunload(_fluidSynth, _soundFont, 1);
+-		}
+-	}
+-
+-	virtual void setRate(int rate) {
+-		// tempo = 500000 (microseconds per quarter note)
+-		// ppqn = 60 (pulses per quarter note)
+-		// tickHz = 1000000 / ( 500000 / 60 )
+-		_samplesPerTick = rate / 120;
+-		_tickDuration = 500000 / 60;
+-
+-		_fluidSettings = new_fluid_settings();
+-		fluid_settings_setnum(_fluidSettings, "synth.sample-rate", rate);
+-		fluid_settings_setstr(_fluidSettings, "synth.midi-bank-select", "gm");
+-
+-		_fluidSynth = new_fluid_synth(_fluidSettings);
+-		_soundFont = fluid_synth_sfload(_fluidSynth, _sf2, 1);
+-		if (_soundFont < 0) {
+-			warning("Failed to load soundfont '%s', ret %d", _sf2, _soundFont);
+-		}
+-	}
+-	virtual void setVolume(int volume) {
+-		if (_fluidSettings) {
+-			fluid_settings_setnum(_fluidSettings, "synth.gain", .8 * volume / 255);
+-		}
+-	}
+-
+-	virtual void load(const uint8_t *data, int size) {
+-		_xmiParser.loadXmi(data, size);
+-
+-		_samplesLeft = 0;
+-		_currentTick = 0;
+-		_currentXmiEvent = 0;
+-	}
+-	virtual void unload() {
+-		if (_fluidSynth) {
+-			for (int ch = 0; ch < 16; ++ch) {
+-				fluid_synth_all_sounds_off(_fluidSynth, ch); // MIDI CC 120
+-			}
+-		}
+-	}
+-
+-	void handleTick() {
+-		const int nextTick = _currentTick + _tickDuration;
+-		while (_currentXmiEvent < _xmiParser._eventsCount && _xmiParser._events[_currentXmiEvent].deltaTime * _tickDuration < nextTick) {
+-			const XmiEvent *event = &_xmiParser._events[_currentXmiEvent];
+-			++_currentXmiEvent;
+-			debug(kDebug_XMIDI, "Handling XMI event %d cmd 0x%x", _currentXmiEvent, event->command);
+-			const int channel = event->command & 0xF;
+-			switch (event->command & 0xF0) {
+-			case 0x80:
+-				fluid_synth_noteoff(_fluidSynth, channel, event->param1);
+-				break;
+-			case 0x90:
+-				fluid_synth_noteon(_fluidSynth, channel, event->param1, event->param2);
+-				break;
+-			case 0xB0:
+-				fluid_synth_cc(_fluidSynth, channel, event->param1, event->param2);
+-				break;
+-			case 0xC0:
+-				fluid_synth_program_change(_fluidSynth, channel, event->param1);
+-				break;
+-			case 0xE0:
+-				fluid_synth_pitch_bend(_fluidSynth, channel, (event->param2 << 7) | event->param1);
+-				break;
+-			}
+-		}
+-		if (_currentXmiEvent >= _xmiParser._eventsCount) { // loop, rewind at the beginning of the song
+-			_currentXmiEvent = 0;
+-			_currentTick = 0;
+-		}
+-	}
+-
+-	virtual void readSamples(int16_t *buf, int len) {
+-		len /= 2; // stereo samples
+-		int16_t *buffer = buf;
+-		while (len > 0) {
+-			if (_samplesLeft == 0) {
+-				handleTick();
+-				_currentTick += _tickDuration;
+-				_samplesLeft = _samplesPerTick;
+-			}
+-			const int count = MIN(_samplesLeft, len);
+-			fluid_synth_write_s16(_fluidSynth, count, buffer, 0, 2, buffer, 1, 2);
+-			buffer += count * 2;
+-			_samplesLeft -= count;
+-			len -= count;
+-		}
+-	}
+-};
+-
+-XmiPlayer *XmiPlayer_FluidSynth_create(const char *sfPath) {
+-	return new XmiPlayer_FluidSynth(sfPath);
++XmiPlayer *XmiPlayer_WildMidi_create(Resource *res, const char *sf2) {
++	return new XmiPlayer_WildMidi(res, sf2);
+ }
+diff --git a/xmiplayer.h b/xmiplayer.h
+index ceafe31..267f2f7 100644
+--- a/xmiplayer.h
++++ b/xmiplayer.h
+@@ -19,7 +19,7 @@ struct XmiPlayer {
+ 	virtual void readSamples(int16_t *buf, int len) = 0;
+ };
+ 
+-XmiPlayer *XmiPlayer_WildMidi_create(Resource *res);
+-XmiPlayer *XmiPlayer_FluidSynth_create(const char *sf2);
++// plays with the instruments of the game (Gravis Ultrasound) or a SoundFont
++XmiPlayer *XmiPlayer_WildMidi_create(Resource *res, const char *sf2);
+ 
+ #endif

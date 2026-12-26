@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "f2bgl-*.dmg",
+        "sourcePortStub": "f2bgl",
+        "buildType": 1
+    }
+]
