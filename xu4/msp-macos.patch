@@ -1,0 +1,876 @@
+diff --git a/src/Makefile.macosx b/src/Makefile.macosx
+index be16ac08..e67e4866 100644
+--- a/src/Makefile.macosx
++++ b/src/Makefile.macosx
+@@ -1,149 +1,22 @@
+ #
+ # Makefile for macOS
+ #
++# Uses GLFW and Faun.  Set PLATFORM_FLAGS (architectures, deployment target,
++# header search paths) and PLATFORM_LIBS (GLFW, Faun, Boron, vorbisfile & png)
++# on the command line.
++#
+ 
+--include ../make.config
+-
+-# if you use MacPorts or fink and want to use that change the PREFIX
+-# to /opt/local for macports and /sw for Fink
+-PREFIX ?= /usr
+-
+-UI ?= sdl
+-CONF=xml
+-
+-# system info
+-OSX_VERSION=$(shell sw_vers -productVersion | cut -f 1,2 -d . -)
+-
+-# name and path to ultima4.zip and u4upgrad.zip
+-ULTIMA4=ultima4*.zip
+-U4UPGRADE=u4upgrad.zip
+-
+-# for crosscompiling arch ppc or i386 from OS X 10.6 use 
+-# CC=/usr/bin/gcc-4.0
+-# CXX=/usr/bin/g++-4.0
+-CC=gcc
+-CXX=g++
+-
+-UILIBS=-L/Library/Frameworks \
+-	-framework Cocoa \
+-	-framework SDL \
+-	-framework SDL_mixer \
+-	-framework libpng
+-	
+-UIFLAGS=-F/Library/Frameworks \
+-	-I/Library/Frameworks/SDL.framework/Headers \
+-	-I/Library/Frameworks/SDL_mixer.framework/Headers \
+-	-I/Library/Frameworks/libpng.framework/Headers \
+-	-I$(PREFIX)/include
+-
+-FEATURES=-DHAVE_BACKTRACE=0 -DHAVE_VARIADIC_MACROS=1
+-
+-# Debugging
+-DEBUGCXXFLAGS=-ggdb
+-# Optimising
+-#DEBUGCXXFLAGS=-O2 -mdynamic-no-pic
+-
+-ifeq ($(OSX_VERSION), 10.5)
+-SYSROOT='-isysroot /Developer/SDKs/MacOSX10.5.sdk'
+-endif
+-ifeq ($(OSX_VERSION), 10.6)
+-SYSROOT='-isysroot /Developer/SDKs/MacOSX10.6.sdk'
+-endif
+-# in 10.7 and higher, sysroot isn't needed
+-SYSROOT=
+-
+-# for crosscompiling arch ppc or i386 from OS X 10.6 uncomment this line
+-# SYSROOT='-isysroot /Developer/SDKs/MacOSX10.4u.sdk -mmacosx-version-min=10.4'
+-
+-# for crosscompiling from OS X 10.6 set the arch
+-# SPECIFIC_ARCH=-arch i386 
+-# SPECIFIC_ARCH=-arch ppc
+-SPECIFIC_ARCH=
+-
++UI=glfw
++SOUND=faun
+ 
+-CXXFLAGS=$(FEATURES) -Wall -I. -Isupport $(UIFLAGS) $(shell xml2-config --cflags) -DVERSION=\"$(VERSION)\" $(DEBUGCXXFLAGS) -DNPERF -DMACOSX -DMACOSX_USER_FILES_PATH=\"/Library/Application\ Support/xu4\" -no-cpp-precomp -L$(PREFIX)/lib $(SYSROOT) $(SPECIFIC_ARCH)
+-CFLAGS=$(CXXFLAGS)
+-LIBS=-lxml2 -lz -lpthread -licucore -lm $(UILIBS) -lobjc $(SPECIFIC_ARCH)
++CXXFLAGS=-Wall -I. -Isupport -DUSE_BORON -DCONF_MODULE \
++	-DGL_SILENCE_DEPRECATION -DVERSION=\"$(VERSION)\" -O3 -DNDEBUG \
++	$(PLATFORM_FLAGS)
++CFLAGS:=$(CXXFLAGS)
++CXXFLAGS+=-std=c++11
+ 
+-INSTALL=install
++LIBS=$(PLATFORM_LIBS) -lz \
++	-framework OpenGL -framework Cocoa -framework IOKit \
++	-framework AudioToolbox -framework CoreFoundation
+ 
+-OBJS=macosx/SDLMain.o macosx/osxinit.o macosx/osxerror.o
+ include Makefile.common
+-
+-macosx/SDLMain.o: macosx/SDLMain.m macosx/SDLMain.h
+-	$(CC) $(CXXFLAGS) -c -o macosx/SDLMain.o macosx/SDLMain.m
+-
+-macosx/osxerror.o: macosx/osxerror.mm
+-	$(CC) $(CXXFLAGS) -c -o macosx/osxerror.o macosx/osxerror.mm 
+-
+-macosx/osxinit.o: macosx/osxinit.cpp
+-	$(CXX) $(CXXFLAGS) -c -o macosx/osxinit.o macosx/osxinit.cpp
+-
+-mactlkconv: util/tlkconv.o
+-	$(CXX) $(CXXFLAGS) -o tlkconv util/tlkconv.o -L/Library/Frameworks
+-
+-bundle_name=XU4.app
+-
+-bundle: u4
+-	mkdir -p $(bundle_name)/Contents/MacOS
+-	mkdir -p $(bundle_name)/Contents/Resources
+-	mkdir -p $(bundle_name)/Contents/Resources/dtd
+-	mkdir -p $(bundle_name)/Contents/Resources/ega
+-	mkdir -p $(bundle_name)/Contents/Resources/fmtowns
+-	mkdir -p $(bundle_name)/Contents/Resources/hires
+-	mkdir -p $(bundle_name)/Contents/Resources/new
+-	mkdir -p $(bundle_name)/Contents/Resources/png
+-	mkdir -p $(bundle_name)/Contents/Resources/vga
+-	mkdir -p $(bundle_name)/Contents/Resources/vga2
+-	echo "APPL????" > $(bundle_name)/Contents/PkgInfo
+-	cp macosx/Info.plist $(bundle_name)/Contents
+-	cp ../mid/*.* $(bundle_name)/Contents/Resources
+-	cp ../sound/*.ogg $(bundle_name)/Contents/Resources
+-	cp ../conf/*.xml $(bundle_name)/Contents/Resources
+-	cp ../conf/dtd/*.dtd $(bundle_name)/Contents/Resources/dtd
+-	cp ../icons/xu4.icns $(bundle_name)/Contents/Resources
+-	cp ../graphics/ega/*.png $(bundle_name)/Contents/Resources/ega
+-	cp ../graphics/fmtowns/*.TIF $(bundle_name)/Contents/Resources/fmtowns
+-	cp ../graphics/hires/*.png $(bundle_name)/Contents/Resources/hires
+-	cp ../graphics/hires/*.vga $(bundle_name)/Contents/Resources/hires
+-	cp ../graphics/new/*.png $(bundle_name)/Contents/Resources/new
+-	cp ../graphics/png/*.png $(bundle_name)/Contents/Resources/png
+-	cp ../graphics/vga/*.png $(bundle_name)/Contents/Resources/vga
+-	cp ../graphics/vga2/*.png $(bundle_name)/Contents/Resources/vga2
+-	# if you want to include the ultima4.zip in the bundle uncomment the
+-	# following line.
+-	# cp $(ULTIMA4) $(bundle_name)/Contents/Resources
+-	cp $(U4UPGRADE) $(bundle_name)/Contents/Resources
+-	cp $< $(bundle_name)/Contents/MacOS
+-	
+-
+-# This will make a disk image with the app bundle (and the needed text files)
+-# The frameworks are copied into the bundle so the app bundle on the image
+-# works on other macs
+-osxdmg: bundle
+-	mkdir -p $(bundle_name)/Contents/Frameworks
+-	cp -R /Library/Frameworks/SDL.framework $(bundle_name)/Contents/Frameworks
+-	cp -R /Library/Frameworks/SDL_mixer.framework $(bundle_name)/Contents/Frameworks
+-	cp -R /Library/Frameworks/libpng.framework $(bundle_name)/Contents/Frameworks
+-	mkdir -p xu4-MacOSXdmg
+-	cp ../AUTHORS ./xu4-MacOSXdmg/Authors
+-	cp ../COPYING ./xu4-MacOSXdmg/COPYING
+-	cp ../README ./xu4-MacOSXdmg/ReadMe
+-	cp ../doc/README.MacOSX ./xu4-MacOSXdmg/ReadMe.MacOSX
+-	SetFile -t ttro -c ttxt ./xu4-MacOSXdmg/*
+-	CpMac -r $(bundle_name) ./xu4-MacOSXdmg/
+-	hdiutil create -ov -format UDZO -imagekey zlib-level=9 -fs HFS+ \
+-					-srcfolder xu4-MacOSXdmg \
+-					-volname "xu4-MacOSX" \
+-					xu4-MacOSX.dmg
+-	rm -rf xu4-MacOSXdmg
+-
+-install: bundle
+-	cp -r $(bundle_name) /Applications/
+-
+-clean-local:
+-	-rm -f xu4-MacOSX.dmg
+-	-rm -rf $(bundle_name)
+-		
+--include .depends
+-
+diff --git a/src/error.cpp b/src/error.cpp
+index dd135d8d..e4d674cd 100644
+--- a/src/error.cpp
++++ b/src/error.cpp
+@@ -46,6 +46,54 @@ void errorWarning(const char *fmt, ...) {
+  * MacOS X: errors functios defined in objective-c code elsewhere.
+  */
+ 
++#elif defined(__APPLE__)
++
++/*
++ * macOS: errors shown in an alert
++ */
++
++#include <CoreFoundation/CoreFoundation.h>
++
++static void showAlert(CFOptionFlags level, const char* title, const char* msg)
++{
++    CFStringRef head = CFStringCreateWithCString(NULL, title,
++                                                 kCFStringEncodingUTF8);
++    CFStringRef text = CFStringCreateWithCString(NULL, msg,
++                                                 kCFStringEncodingUTF8);
++    fprintf(stderr, "%s: %s\n", title, msg);
++    if (head && text)
++        CFUserNotificationDisplayAlert(0, level, NULL, NULL, NULL, head, text,
++                                       NULL, NULL, NULL, NULL);
++    if (head)
++        CFRelease(head);
++    if (text)
++        CFRelease(text);
++}
++
++void errorFatal(const char *fmt, ...) {
++    char buffer[1000];
++    va_list args;
++
++    va_start(args, fmt);
++    vsnprintf(buffer, sizeof(buffer), fmt, args);
++    va_end(args);
++
++    showAlert(kCFUserNotificationStopAlertLevel, "XU4 Error", buffer);
++
++    exit(1);
++}
++
++void errorWarning(const char *fmt, ...) {
++    char buffer[1000];
++    va_list args;
++
++    va_start(args, fmt);
++    vsnprintf(buffer, sizeof(buffer), fmt, args);
++    va_end(args);
++
++    showAlert(kCFUserNotificationCautionAlertLevel, "XU4 Warning", buffer);
++}
++
+ #elif GTK2_DIALOGS
+ 
+ /*
+diff --git a/src/gamebrowser.cpp b/src/gamebrowser.cpp
+index 73bf48a6..3f31e5f2 100644
+--- a/src/gamebrowser.cpp
++++ b/src/gamebrowser.cpp
+@@ -217,6 +217,11 @@ struct ModuleSortContext {
+ 
+ static int collectModFiles(const char* name, int type, void* user)
+ {
++#ifdef __APPLE__
++    // This module only works with the files from u4upgrad.zip.
++    if (! u4isUpgradeAvailable() && strcmp(name, "U4-Upgrade.mod") == 0)
++        return 1;
++#endif
+     if (type == PDIR_FILE || type == PDIR_LINK) {
+         int len;
+         if (mod_extension(name, &len))
+@@ -292,7 +297,7 @@ static int test_query(int n, StringTable* modInfo)
+ static void readModuleList(StringTable* modFiles, StringTable* modFormat,
+                            std::vector<ModuleInfo>& infoList)
+ {
+-    char modulePath[256];
++    char modulePath[2048];
+     ModuleInfo info;
+     const StringTable* rp = &xu4.resourcePaths;
+     const char* rpath;
+diff --git a/src/gpu.h b/src/gpu.h
+index aa59b883..c087c002 100644
+--- a/src/gpu.h
++++ b/src/gpu.h
+@@ -49,6 +49,7 @@ void        gpu_endRegion(WorkBuffer* work, int regionN, float* attr);
+ 
+ const char* gpu_init(void* res, int w, int h, int scale, int filter);
+ void     gpu_free(void* res);
++void gpu_resize(void* res, int w, int h);
+ void     gpu_viewport(int x, int y, int w, int h);
+ uint32_t gpu_makeTexture(const Image32* img);
+ void     gpu_blitTexture(uint32_t tex, int x, int y, const Image32* img);
+diff --git a/src/gpu_opengl.cpp b/src/gpu_opengl.cpp
+index 882a30cc..c1a93a85 100644
+--- a/src/gpu_opengl.cpp
++++ b/src/gpu_opengl.cpp
+@@ -633,7 +633,7 @@ const char* gpu_init(void* res, int w, int h, int scale, int filter)
+ 
+         glUseProgram(sh);
+         glUniformMatrix4fv(gr->slocScMat, 1, GL_FALSE, m4_identity);
+-        glUniform2f(gr->slocScDim, (float) (w / scale), (float) (h / scale));
++        glUniform2f(gr->slocScDim, 320.0f, 200.0f);
+         glUniform1i(cmap, GTU_CMAP);
+         glUniform1i(mmap, GTU_SCALER_LUT);
+     }
+@@ -646,7 +646,7 @@ const char* gpu_init(void* res, int w, int h, int scale, int filter)
+         cmap          = glGetUniformLocation(sh, "Texture");
+ 
+         glUseProgram(sh);
+-        glUniform2f(gr->slocScDim, (float) (w / scale), (float) (h / scale));
++        glUniform2f(gr->slocScDim, 320.0f, 200.0f);
+         glUniform1i(cmap, GTU_CMAP);
+     }
+     else if (filter == FILTER_XBRZ || filter == FILTER_XBRZ_43) {
+@@ -782,6 +782,28 @@ void gpu_free(void* res)
+     glDeleteTextures(TEXTURE_COUNT, &gr->screenTex);
+ }
+ 
++/*
++ * Change the output size passed to gpu_init().
++ */
++void gpu_resize(void* res, int w, int h)
++{
++    OpenGLResources* gr = (OpenGLResources*) res;
++    float ortho[16];
++
++    if (gr->scaler) {
++        // Only the xBRZ shader has this.
++        GLint loc = glGetUniformLocation(gr->scaler, "OutputSize");
++        if (loc >= 0) {
++            glUseProgram(gr->scaler);
++            glUniform2f(loc, (float) w, (float) h);
++        }
++    }
++
++    m4_ortho(ortho, 0.0f, (float) w, 0.0f, (float) h, -1.0f, 1.0f);
++    glUseProgram(gr->shadeGlyph);
++    glUniformMatrix4fv(gr->glyphTrans, 1, GL_FALSE, ortho);
++}
++
+ void gpu_viewport(int x, int y, int w, int h)
+ {
+     glViewport(x, y, w, h);
+diff --git a/src/gpu_opengl.h b/src/gpu_opengl.h
+index e0f2842c..49664498 100644
+--- a/src/gpu_opengl.h
++++ b/src/gpu_opengl.h
+@@ -1,5 +1,5 @@
+ #ifdef __APPLE__
+-#include <OpenGL/gl.h>
++#include <OpenGL/gl3.h>
+ #elif defined(__ANDROID__)
+ #include <GLES3/gl31.h>
+ #elif defined(_WIN32)
+diff --git a/src/screen.cpp b/src/screen.cpp
+index 46d51bdb..c579e2c2 100644
+--- a/src/screen.cpp
++++ b/src/screen.cpp
+@@ -310,6 +310,27 @@ int screenInitState(ScreenState* state, const Settings* settings, int dw, int dh
+     state->displayW = dw;
+     state->displayH = dh;
+ 
++#ifdef __APPLE__
++    {
++    // Fill as much of the display as the aspect ratio allows & center it.
++    int baseH = (settings->filter >= FILTER_POINT_43) ? 240 : U4_SCREEN_H;
++    if (dw * baseH > dh * U4_SCREEN_W)
++        dw = dh * U4_SCREEN_W / baseH;
++    else
++        dh = dw * baseH / U4_SCREEN_W;
++
++    state->aspectW = dw;
++    state->aspectH = dh;
++    state->aspectX = (state->displayW - dw) / 2;
++    state->aspectY = (state->displayH - dh) / 2;
++
++    // The scaling filters have versions for whole numbers up to this one.
++    const int limit = (settings->filter == FILTER_HQX) ? 4 : 6;
++    scale = (dw + U4_SCREEN_W - 1) / U4_SCREEN_W;
++    return (scale > limit) ? limit : (scale < 1) ? 1 : scale;
++    }
++#endif
++
+     // Scale automatically in fullscreen mode.
+ #ifndef ANDROID
+     if (settings->fullscreen)
+@@ -336,6 +357,19 @@ int screenInitState(ScreenState* state, const Settings* settings, int dw, int dh
+     return scale;
+ }
+ 
++#ifdef __APPLE__
++/*
++ * Called when the window's size isn't the one that was asked for.
++ */
++void screenResized(int dw, int dh) {
++    Screen* screen = XU4_SCREEN;
++    ScreenState* state = &screen->state;
++    screenInitState(state, xu4.settings, dw, dh);
++    gpu_resize(xu4.gpu, state->aspectW, state->aspectH);
++    screen->clearCount = 3;
++}
++#endif
++
+ void screenSetLayer(int layer, void (*renderFunc)(ScreenState*, void*),
+                     void* data) {
+     Screen* screen = XU4_SCREEN;
+@@ -1490,9 +1524,14 @@ static int pointInTriangle(int x, int y, int tx1, int ty1, int tx2, int ty2, int
+  */
+ void screenPointToMouseArea(int* x, int* y) {
+     const Screen* sp = XU4_SCREEN;
++#ifdef __APPLE__
++    *x = (*x - sp->state.aspectX) * U4_SCREEN_W / sp->state.aspectW;
++    *y = (*y - sp->state.aspectY) * U4_SCREEN_H / sp->state.aspectH;
++#else
+     unsigned int scale = sp->state.aspectH / U4_SCREEN_H;
+     *x = (*x - sp->state.aspectX) / scale;
+     *y = (*y - sp->state.aspectY) / scale;
++#endif
+ }
+ 
+ /**
+diff --git a/src/screen_glfw.cpp b/src/screen_glfw.cpp
+index a8d7a6a4..26a2bc84 100644
+--- a/src/screen_glfw.cpp
++++ b/src/screen_glfw.cpp
+@@ -17,6 +17,9 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __APPLE__
++#define GLFW_INCLUDE_NONE   // gpu_opengl.h includes the core profile header.
++#endif
+ #include <GLFW/glfw3.h>
+ 
+ #define MAX_CURSORS 4
+@@ -253,11 +256,30 @@ static inline void dispatchEvent(InputEvent* ie)
+     controller->inputEvent(ie);
+ }
+ 
++#ifdef __APPLE__
++/*
++ * Convert a mouse position from window to pixel coordinates.
++ */
++static void windowToPixel(GLFWwindow* win, double* x, double* y)
++{
++    int ww, wh, pw, ph;
++    glfwGetWindowSize(win, &ww, &wh);
++    glfwGetFramebufferSize(win, &pw, &ph);
++    if (ww > 0 && wh > 0) {
++        *x = *x * pw / ww;
++        *y = *y * ph / wh;
++    }
++}
++#endif
++
+ static void mouseMotionHandler(GLFWwindow* win, double x, double y)
+ {
+     InputEvent ie;
+     (void) win;
+ 
++#ifdef __APPLE__
++    windowToPixel(win, &x, &y);
++#endif
+     ie.type = IE_MOUSE_MOVE;
+     ie.state = 0;
+     ie.x = (int16_t) x;
+@@ -283,6 +305,9 @@ static void mouseButtonHandler(GLFWwindow* win, int button, int action,
+     ie.state = 0;
+ 
+     glfwGetCursorPos(win, &xpos, &ypos);
++#ifdef __APPLE__
++    windowToPixel(win, &xpos, &ypos);
++#endif
+     ie.x = (int16_t) xpos;
+     ie.y = (int16_t) ypos;
+ 
+@@ -348,6 +373,10 @@ void screenInit_sys(const Settings* settings, ScreenState* state, int reset)
+     } else {
+         xu4.screenSys = ss = (ScreenGLView*) calloc(1, sizeof(ScreenGLView));
+ 
++#ifdef __APPLE__
++        // Don't change the current directory to the bundle's Resources.
++        glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
++#endif
+         if (! glfwInit()) {
+             errorFatal("Unable to initialize GLFW");
+         }
+@@ -359,6 +388,11 @@ void screenInit_sys(const Settings* settings, ScreenState* state, int reset)
+         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
++#ifdef __APPLE__
++        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
++        // The screen & mouse code expect a window's size to be its pixel size.
++        glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_FALSE);
++#endif
+ #endif
+ 
+         ss->winFullscreen = settings->fullscreen;
+@@ -415,6 +449,11 @@ void screenInit_sys(const Settings* settings, ScreenState* state, int reset)
+     glfwGetWindowSize(ss->view, &state->displayW, &state->displayH);
+     printf("KR dim %d,%d (%d,%d) %d\n",
+             dw, dh, state->displayW, state->displayH, glfwGetError(NULL));
++#endif
++#ifdef __APPLE__
++    // Use the size the window really has.  If it changes later then
++    // handleInputEvents() will notice.
++    glfwGetFramebufferSize(ss->view, &dw, &dh);
+ #endif
+     scale = screenInitState(state, settings, dw, dh);
+ 
+@@ -460,6 +499,7 @@ void screenIconify() {
+ #include "cpuCounter.h"
+ 
+ extern void screenRender();
++extern void screenResized(int dw, int dh);
+ 
+ void screenSwapBuffers()
+ {
+@@ -601,6 +641,16 @@ void EventHandler::handleInputEvents(Controller* waitCon,
+     ss->waitCon = prevCon;
+     ss->update  = prevUpdate;
+ 
++#ifdef __APPLE__
++    {
++    const ScreenState* state = screenState();
++    int dw, dh;
++    glfwGetFramebufferSize(ss->view, &dw, &dh);
++    if (dw > 0 && dh > 0 && (dw != state->displayW || dh != state->displayH))
++        screenResized(dw, dh);
++    }
++#endif
++
+     if (glfwWindowShouldClose( ss->view ))
+         quitGame();
+ }
+diff --git a/src/settings.cpp b/src/settings.cpp
+index 086bd13a..c6bc4eb9 100644
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -56,6 +56,14 @@ bool SettingsData::operator!=(const SettingsData &s) const {
+  */
+ void Settings::init(const char* profileName) {
+     if (profileName && profileName[0]) {
++#ifdef __APPLE__
++        // The current directory is / when started from the Finder.
++        const char* home = getenv("HOME");
++        if (home && home[0]) {
++            userPath = home;
++            userPath += "/Library/Application Support/xu4/profiles/";
++        } else
++#endif
+         userPath = "./profiles/";
+         userPath += profileName;
+         userPath += "/";
+@@ -101,6 +109,13 @@ void Settings::init(const char* profileName) {
+                 userPath += "/";
+             }
+         }
++#elif defined(__APPLE__)
++        const char* home = getenv("HOME");
++        if (home && home[0]) {
++            userPath = home;
++            userPath += "/Library/Application Support/xu4/";
++        } else
++            userPath = "./";
+ #elif defined(__unix__)
+         char *home = getenv("HOME");
+         if (home && home[0]) {
+diff --git a/src/textview.cpp b/src/textview.cpp
+index eb6fcc03..543077a8 100644
+--- a/src/textview.cpp
++++ b/src/textview.cpp
+@@ -246,9 +246,14 @@ void TextView::setCursorPos(int x, int y) {
+  */
+ void TextView::mouseTextPos(int mouseX, int mouseY, int& cx, int& cy) {
+     const ScreenState* ss = screenState();
++#ifdef __APPLE__
++    cx = ((mouseX - ss->aspectX) * U4_SCREEN_W / ss->aspectW - x) / CHAR_WIDTH;
++    cy = ((mouseY - ss->aspectY) * U4_SCREEN_H / ss->aspectH - y) / CHAR_HEIGHT;
++#else
+     int scale = ss->aspectH / U4_SCREEN_H;
+     cx = (((mouseX - ss->aspectX) / scale) - x) / CHAR_WIDTH;
+     cy = (((mouseY - ss->aspectY) / scale) - y) / CHAR_HEIGHT;
++#endif
+ }
+ 
+ void TextView::showCursor() {
+diff --git a/src/xu4.cpp b/src/xu4.cpp
+index 6a01ed57..57ac2d3e 100644
+--- a/src/xu4.cpp
++++ b/src/xu4.cpp
+@@ -32,6 +32,14 @@ extern "C" const char* androidInternalData();
+ #include "macosx/osxinit.h"
+ #endif
+ 
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#include <fts.h>
++#include <strings.h>
++#include <sys/param.h>
++#include "filesystem.h"
++#endif
++
+ #ifdef _WIN32
+ #include "win32console.c"
+ #endif
+@@ -198,6 +206,30 @@ missing_value:
+ 
+ //----------------------------------------------------------------------------
+ 
++#ifdef __APPLE__
++/*
++ * Look for the Ultima IV files in the folders inside root, so that a whole GOG
++ * installation can be copied there.
++ */
++static void findGameData(StringTable* st, const string& root) {
++    char* paths[] = { (char*) root.c_str(), NULL };
++    FTS* fts = fts_open(paths, FTS_LOGICAL | FTS_NOCHDIR, NULL);
++    FTSENT* ent;
++    if (! fts)
++        return;
++    while ((ent = fts_read(fts))) {
++        if (ent->fts_info == FTS_D && ent->fts_level >= 5)
++            fts_set(fts, ent, FTS_SKIP);
++        else if (ent->fts_info == FTS_F &&
++                 strcasecmp(ent->fts_name, "AVATAR.EXE") == 0) {
++            sst_append(st, ent->fts_path, ent->fts_pathlen - ent->fts_namelen - 1);
++            break;
++        }
++    }
++    fts_close(fts);
++}
++#endif
++
+ static void initResourcePaths(StringTable* st) {
+ #ifdef ANDROID
+     sst_init(st, 2, 64);
+@@ -217,10 +249,27 @@ static void initResourcePaths(StringTable* st) {
+     if (home && home[0]) {
+ #ifdef __APPLE__
+         sst_appendCon(st, home, "/Library/Application Support/xu4");
++
++        // Create the folder so that there's a place to put the game data.
++        FileSystem::createDirectory(string(home) +
++                                    "/Library/Application Support/xu4/");
++        findGameData(st, string(home) + "/Library/Application Support/xu4");
+ #else
+         sst_appendCon(st, home, "/.local/share/xu4");
+ #endif
+     }
++#ifdef __APPLE__
++    // The modules are in the application bundle's Resources.
++    {
++    CFURLRef url = CFBundleCopyResourcesDirectoryURL(CFBundleGetMainBundle());
++    UInt8 path[MAXPATHLEN];
++    if (url) {
++        if (CFURLGetFileSystemRepresentation(url, true, path, sizeof(path)))
++            sst_append(st, (const char*) path, -1);
++        CFRelease(url);
++    }
++    }
++#endif
+     sst_append(st, "/usr/share/xu4", -1);
+     sst_append(st, "/usr/local/share/xu4", -1);
+ #endif
+@@ -240,10 +289,18 @@ void servicesInit(XU4GameServices* gs, Options* opt) {
+ 
+     if (!u4fsetup())
+     {
++#ifdef __APPLE__
++        errorFatal( "xu4 requires the PC version of Ultima IV, which is free "
++            "from gog.com.\n"
++            "\nPut its files (AVATAR.EXE and the rest), or an ultima4.zip that "
++            "contains them, in this folder (a subfolder is fine):\n"
++            "\n~/Library/Application Support/xu4\n");
++#else
+         errorFatal( "xu4 requires the PC version of Ultima IV to be present.\n"
+             "\nIt may either be a zip file or subdirectory named \"ultima4\" in the same\n"
+             "directory as the xu4 executable.\n"
+             "\nFor more information visit http://xu4.sourceforge.net/faq.html\n");
++#endif
+     }
+ 
+     /* Setup the message bus early to make it available to other services. */
+diff --git a/src/faun/faun.c b/src/faun/faun.c
+index bc43a51..4a23616 100644
+--- a/src/faun/faun.c
++++ b/src/faun/faun.c
+@@ -48,6 +48,8 @@ static FILE* _errStream;
+ #include "sys_pulseaudio.c"
+ #elif defined(_WIN32)
+ #include "sys_wasapi.c"
++#elif defined(__APPLE__)
++#include "sys_coreaudio.c"
+ #else
+ #error "Unsupported system"
+ #endif
+@@ -1638,7 +1640,13 @@ static void* audioThread(void* arg)
+     int i;
+     struct MsgPort* port = voice->cmd;
+     MsgTime ts;
++#ifdef __APPLE__
++    // Timers run a little late, which would let the output queue run dry, so
++    // come back early & let sysaudio_write() wait for a free buffer.
++    int updateMs = 1000/voice->updateHz / 2;
++#else
+     int updateMs = 1000/voice->updateHz - 2;
++#endif
+     int sleepTime = updateMs;
+     int scount;
+     int n, fn;
+diff --git a/src/faun/support/tmsg.c b/src/faun/support/tmsg.c
+index 2be8a98..188e1bf 100644
+--- a/src/faun/support/tmsg.c
++++ b/src/faun/support/tmsg.c
+@@ -75,6 +75,7 @@ static inline int semaphorePost(Semaphore sema) {
+ #include <dispatch/dispatch.h>
+ #include <dispatch/time.h>
+ typedef dispatch_semaphore_t Semaphore;
++typedef struct timespec MsgTime;
+ #define semaphoreDestroy(sema)  dispatch_release(sema)
+ #define semaphorePost(sema)     dispatch_semaphore_signal(sema)
+ #else
+@@ -101,8 +102,14 @@ static int semaphoreCreate(Semaphore* sema, long value)
+     *sema = handle;
+     return 0;
+ #elif defined(__APPLE__)
+-    *sema = dispatch_semaphore_create(value);
+-    return *sema ? 0 : -1;
++    // Releasing a semaphore whose count is below the one it was created with
++    // is an error that ends the program, so start from zero.
++    *sema = dispatch_semaphore_create(0);
++    if (! *sema)
++        return -1;
++    while (value-- > 0)
++        dispatch_semaphore_signal(*sema);
++    return 0;
+ #else
+     return sem_init(sema, 0, value) ? errno : 0;
+ #endif
+@@ -356,6 +363,9 @@ int tmsg_popTimespec(struct MsgPort* mp, void* msg, MsgTime* ts)
+         return 1;
+     if (r != WAIT_OBJECT_0)
+         return -1;
++#elif defined(__APPLE__)
++    if (dispatch_semaphore_wait(mp->reader, dispatch_walltime(ts, 0)))
++        return 1;
+ #else
+     int r;
+ 
+diff --git a/src/faun/sys_coreaudio.c b/src/faun/sys_coreaudio.c
+new file mode 100644
+index 0000000..d4ca377
+--- /dev/null
++++ b/src/faun/sys_coreaudio.c
+@@ -0,0 +1,147 @@
++/*
++  Faun macOS backend using Audio Queue Services
++*/
++
++#include <AudioToolbox/AudioToolbox.h>
++
++#define CA_BUFFERS  3
++
++typedef struct {
++    AudioQueueRef queue;
++    AudioQueueBufferRef buffer[CA_BUFFERS];
++    dispatch_semaphore_t ready;     // Counts buffers the queue is done with.
++    int next;
++    int running;
++    int primed;
++    uint32_t capacity;
++}
++CoreAudioSession;
++
++static CoreAudioSession caSession;
++
++static const char* sysaudio_open(const char* appName)
++{
++    (void) appName;
++    return NULL;
++}
++
++static void sysaudio_close()
++{
++}
++
++static void _caBufferDone(void* user, AudioQueueRef queue,
++                          AudioQueueBufferRef buffer)
++{
++    (void) queue;
++    (void) buffer;
++    dispatch_semaphore_signal(((CoreAudioSession*) user)->ready);
++}
++
++static void sysaudio_freeVoice(FaunVoice* voice)
++{
++    CoreAudioSession* cs = (CoreAudioSession*) voice->backend;
++    if (cs) {
++        // This frees the buffers and no callbacks happen after it returns.
++        AudioQueueDispose(cs->queue, true);
++        dispatch_release(cs->ready);
++        cs->queue = NULL;
++        cs->ready = NULL;
++        voice->backend = NULL;
++    }
++}
++
++static const char* sysaudio_allocVoice(FaunVoice* voice, int updateHz,
++                                       const char* appName)
++{
++    CoreAudioSession* cs = &caSession;
++    AudioStreamBasicDescription desc;
++    int chan = faun_channelCount(voice->mix.chanLayout);
++    int i;
++    (void) updateHz;
++    (void) appName;
++
++    if (voice->mix.format != FAUN_F32)
++        return "Invalid Faun sample format for CoreAudio";
++
++    memset(&desc, 0, sizeof(desc));
++    desc.mSampleRate       = voice->mix.rate;
++    desc.mFormatID         = kAudioFormatLinearPCM;
++    desc.mFormatFlags      = kAudioFormatFlagsNativeFloatPacked;
++    desc.mChannelsPerFrame = chan;
++    desc.mBitsPerChannel   = 8 * sizeof(float);
++    desc.mBytesPerFrame    = chan * sizeof(float);
++    desc.mFramesPerPacket  = 1;
++    desc.mBytesPerPacket   = desc.mBytesPerFrame;
++
++    memset(cs, 0, sizeof(*cs));
++
++    // With no run loop the queue calls back on a thread of its own.
++    if (AudioQueueNewOutput(&desc, _caBufferDone, cs, NULL, NULL, 0,
++                            &cs->queue))
++        return "AudioQueueNewOutput failed";
++
++    cs->ready = dispatch_semaphore_create(0);
++    voice->backend = cs;
++
++    cs->capacity = voice->mix.avail * desc.mBytesPerFrame;
++    for (i = 0; i < CA_BUFFERS; ++i) {
++        if (AudioQueueAllocateBuffer(cs->queue, cs->capacity,
++                                     cs->buffer + i)) {
++            sysaudio_freeVoice(voice);
++            return "AudioQueueAllocateBuffer failed";
++        }
++        dispatch_semaphore_signal(cs->ready);
++    }
++    return NULL;
++}
++
++static const char* sysaudio_write(FaunVoice* voice, const void* data,
++                                  uint32_t len)
++{
++    CoreAudioSession* cs = (CoreAudioSession*) voice->backend;
++    const char* bytes = (const char*) data;
++
++    while (len) {
++        AudioQueueBufferRef buf;
++        uint32_t part = (len < cs->capacity) ? len : cs->capacity;
++
++        // This throttles the output.  The time limit keeps the audio thread
++        // able to quit if the output device stops playing.
++        if (dispatch_semaphore_wait(cs->ready,
++                    dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC)))
++            return NULL;
++
++        buf = cs->buffer[cs->next];
++        memcpy(buf->mAudioData, bytes, part);
++        buf->mAudioDataByteSize = part;
++        if (AudioQueueEnqueueBuffer(cs->queue, buf, 0, NULL)) {
++            dispatch_semaphore_signal(cs->ready);
++            return "AudioQueueEnqueueBuffer failed";
++        }
++        cs->next = (cs->next + 1) % CA_BUFFERS;
++
++        bytes += part;
++        len   -= part;
++    }
++
++    // Start once every buffer is full so the queue has some time in hand.
++    if (! cs->running && ++cs->primed >= CA_BUFFERS) {
++        if (AudioQueueStart(cs->queue, NULL))
++            return "AudioQueueStart failed";
++        cs->running = 1;
++    }
++    return NULL;
++}
++
++static int sysaudio_startVoice(FaunVoice* voice)
++{
++    CoreAudioSession* cs = (CoreAudioSession*) voice->backend;
++    cs->running = (AudioQueueStart(cs->queue, NULL) == 0);
++    return cs->running;
++}
++
++static int sysaudio_stopVoice(FaunVoice* voice)
++{
++    CoreAudioSession* cs = (CoreAudioSession*) voice->backend;
++    return (AudioQueuePause(cs->queue) == 0);
++}

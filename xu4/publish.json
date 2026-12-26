@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "xu4-*.dmg",
+        "sourcePortStub": "xu4",
+        "buildType": 1
+    }
+]
