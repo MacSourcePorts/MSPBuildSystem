@@ -22,3 +22,4 @@ common/publish_config.json
 /freesynd/download-cache
 /xu4/download-cache
 buildbot/buildmaster/state.sqlite-*
+/d2decomped/download-cache

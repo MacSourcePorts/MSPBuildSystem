@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "D2Decomp-*.dmg",
+        "sourcePortStub": "d2decomped",
+        "buildType": 1
+    }
+]

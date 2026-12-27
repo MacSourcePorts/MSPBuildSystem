@@ -1,0 +1,173 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bed89aff7..930838715 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -42,7 +42,7 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/VERSION")
+ endif()
+ if(GIT_FOUND)
+     execute_process(
+-        COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty
++        COMMAND ${GIT_EXECUTABLE} describe --tags --always
+         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+         OUTPUT_VARIABLE git_describe
+         OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+diff --git a/apps/d2d/main.cpp b/apps/d2d/main.cpp
+index 5d07ce847..180774c75 100644
+--- a/apps/d2d/main.cpp
++++ b/apps/d2d/main.cpp
+@@ -2447,6 +2447,9 @@ int main(int argc, char** argv) try {
+         std::error_code cwd_ec;
+ #if defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
+         if (cfg["data"].empty()) cfg["data"] = user_dir.string();   // the MPQs' folder there (userdir.hpp)
++#elif defined(__APPLE__)
++        if (const auto dir = d2d::userdir::mac_game_dir(); cfg["data"].empty() && d2d::install::find_file(dir, "d2data.mpq"))
++            cfg["data"] = dir.string();   // no data = line: ~/Library/Application Support/DiabloII
+ #endif
+         const auto found = d2d::install::resolve_data_dir(data_dir_str, env ? env : "", base ? fs::path(base) : fs::path{},
+                                                           fs::current_path(cwd_ec), cfg["data"], options.direct);
+diff --git a/apps/launcher/main.cpp b/apps/launcher/main.cpp
+index 292d2d827..46ad7d703 100644
+--- a/apps/launcher/main.cpp
++++ b/apps/launcher/main.cpp
+@@ -14,6 +14,7 @@
+ #include <QCheckBox>
+ #include <QComboBox>
+ #include <QCoreApplication>
++#include <QCryptographicHash>
+ #include <QDir>
+ #include <QFile>
+ #include <QFileDialog>
+@@ -177,6 +178,9 @@ static bool copy_one(const InstallJob& job, const std::filesystem::path& out) {
+ }
+ 
+ static QString default_dest() {
++#ifdef Q_OS_MACOS
++    return QString::fromStdString(d2d::userdir::mac_game_dir().string());
++#endif
+     auto base = QStandardPaths::writableLocation(
+         QStandardPaths::AppLocalDataLocation);
+     if (base.isEmpty()) base = QDir::homePath();
+@@ -903,6 +907,10 @@ private:
+         status_->setStyleSheet("color: gray;");
+         QThreadPool::globalInstance()->start([this] {
+             auto detected = d2d::install::detect(d2d::install::system_environment(false));
++#ifdef Q_OS_MACOS
++            // First: where Mac Source Ports' instructions put the files.
++            if (auto own = d2d::install::classify(d2d::userdir::mac_game_dir(), "Application Support")) detected.insert(detected.begin(), std::move(*own));
++#endif
+ #ifdef Q_OS_ANDROID
+             // The app's own folder: where the copy below (or adb) puts the MPQs.
+             if (auto own = d2d::install::classify(d2d::userdir::user_dir("d2d"), "app folder")) detected.push_back(std::move(*own));
+@@ -917,6 +925,10 @@ private:
+     void onDetected(std::vector<d2d::install::Install> found) {
+         installs_ = std::move(found);
+         const auto is_114d = [](const auto& install) {
++#ifdef Q_OS_MACOS
++            // An older install with LODPatch_114d.exe beside its MPQs is one too: d2d finds it there.
++            if (d2d::install::usable(install) && d2d::install::patch_problem(install.dir, {}).empty()) return true;
++#endif
+             return d2d::install::usable(install) && install.version == d2d::install::Version::v114d;
+         };
+         const auto current = classify_dir(path_);
+@@ -1303,12 +1315,21 @@ private:
+         const QString url = QString::fromUtf8(d2::kPatchUrl);
+         if (url.isEmpty()) return;
+ 
++#ifdef Q_OS_MACOS
++        // Straight into the folder the discs install to, where it's found with
++        // no further step; under another name until it's whole and checked.
++        const QDir game_dir(from_path(d2d::userdir::mac_game_dir()));
++        game_dir.mkpath(".");
++        const QString installer = game_dir.filePath("LODPatch_114d.exe");
++        const QString dst = installer + ".part";
++#else
+         const QString suggested = QDir::homePath() + "/" +
+             QFileInfo(QUrl(url).path()).fileName();
+         QString dst = QFileDialog::getSaveFileName(
+             this, tr("Save downloaded installer"),
+             suggested.isEmpty() ? QDir::homePath() + "/patch.exe" : suggested);
+         if (dst.isEmpty()) return;
++#endif
+         auto* file = new QFile(dst, this);
+         if (!file->open(QIODevice::WriteOnly)) {
+             QMessageBox::warning(this, tr("Cannot write"),
+@@ -1320,6 +1341,9 @@ private:
+         auto* mgr = new QNetworkAccessManager(this);
+         QNetworkRequest req{QUrl(url)};
+         req.setRawHeader("User-Agent", "d2d-launcher");
++#ifdef Q_OS_MACOS
++        req.setTransferTimeout(30000);   // ms without data: a stalled download fails
++#endif
+         auto* reply = mgr->get(req);
+ 
+         auto* prog = new QProgressDialog(
+@@ -1335,7 +1359,11 @@ private:
+                 [reply, file] { file->write(reply->readAll()); });
+         connect(prog, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+         connect(reply, &QNetworkReply::finished, this,
+-                [this, reply, file, prog, dst] {
++                [this, reply, file, prog, dst
++#ifdef Q_OS_MACOS
++                 , installer
++#endif
++                ] {
+             file->write(reply->readAll());
+             file->close();
+             prog->close();
+@@ -1344,10 +1372,35 @@ private:
+             const bool ok = reply->error() == QNetworkReply::NoError;
+             reply->deleteLater();
+             if (!ok) {
++#ifdef Q_OS_MACOS
++                QFile::remove(dst);
++#endif
+                 QMessageBox::warning(this, tr("Download failed"),
+                     tr("Could not download the installer. Try a manual download."));
+                 return;
+             }
++#ifdef Q_OS_MACOS
++            // Blizzard's server has no https: take only the file they signed.
++            QFile part(dst);
++            QCryptographicHash hash(QCryptographicHash::Sha256);
++            const bool genuine = part.open(QIODevice::ReadOnly) && hash.addData(&part)
++                && hash.result().toHex() == "5ee5b6f09c338324db14ea3ec03a4b8a9b36e4eea249bb12f1fb592558d6434d";
++            part.close();
++            if (genuine) QFile::remove(installer);
++            if (!genuine || !QFile::rename(dst, installer)) {
++                QFile::remove(dst);
++                QMessageBox::warning(this, tr("Download failed"),
++                    genuine ? tr("Cannot open %1 for writing.").arg(installer)
++                            : tr("The downloaded file isn't Blizzard's 1.14d patch. Try a manual download."));
++                return;
++            }
++            patch_path_ = installer;
++            persist();
++            refresh();
++            scan();   // takes an install that only lacked the patch
++            QMessageBox::information(this, tr("Download complete"), tr("The 1.14d patch is installed."));
++            return;
++#endif
+             QMessageBox::information(this, tr("Download complete"),
+                 tr("Saved to %1.\n\nNow click \"Fix: use LODPatch_114d.exe...\" "
+                    "and pick this file.").arg(dst));
+diff --git a/components/userdir/userdir.hpp b/components/userdir/userdir.hpp
+index c959127ad..8c1c71a50 100644
+--- a/components/userdir/userdir.hpp
++++ b/components/userdir/userdir.hpp
+@@ -94,6 +94,16 @@ inline fs::path global_dir(std::string_view app) {
+ #endif
+ }
+ 
++#if defined(__APPLE__)
++// Mac Source Ports: the game's files, for every port of Diablo II.
++inline fs::path mac_game_dir() {
++    const char* home = std::getenv("HOME");
++    if (!home || !*home)
++        if (const passwd* home_entry = getpwuid(getuid())) home = home_entry->pw_dir;
++    return (home ? fs::path(home) : fs::path(".")) / "Library" / "Application Support" / "DiabloII";
++}
++#endif
++
+ using Config = std::unordered_map<std::string, std::string>;
+ 
+ // Merge `key = value` lines from `file` into `cfg` (later loads win).
