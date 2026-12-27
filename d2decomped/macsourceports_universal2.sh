@@ -24,20 +24,29 @@ export MACOSX_DEPLOYMENT_TARGET=${MINIMUM_SYSTEM_VERSION}
 
 PATCH_DIR=$PWD
 
-# Qt for the launcher: Qt's own universal build (11.0+), installed with
-# aqtinstall (pip3 install aqtinstall) if it isn't there
+CACHE="${PATCH_DIR}/download-cache"
+mkdir -p "${CACHE}"
+
+# Qt for the launcher: Qt's own universal build (11.0+). If it isn't there it's
+# installed with aqtinstall, from a Python environment of its own in the cache.
 QT_VERSION="6.6.3"
 QT_DIR="${HOME}/Qt/${QT_VERSION}/macos"
 if [ ! -x "${QT_DIR}/bin/macdeployqt" ]; then
-	aqt install-qt mac desktop ${QT_VERSION} clang_64 --archives qtbase qttools --outputdir "${HOME}/Qt" || exit 1
+	AQT="${CACHE}/aqt"
+	if ! "${AQT}/bin/python3" -m aqt version >/dev/null 2>&1; then
+		rm -rf "${CACHE:?}/aqt"
+		python3 -m venv "${AQT}" || exit 1
+		"${AQT}/bin/python3" -m pip install --disable-pip-version-check aqtinstall==3.3.0 || exit 1
+	fi
+	# a half-finished install is removed, so the next run starts over
+	(cd "${CACHE}" && "${AQT}/bin/python3" -m aqt install-qt mac desktop ${QT_VERSION} clang_64 \
+		--archives qtbase qttools --outputdir "${HOME}/Qt") || { rm -rf "${HOME:?}/Qt/${QT_VERSION:?}/macos"; exit 1; }
 fi
 
 # FFmpeg, for the cinematics; the same version and hash as D2Decomp's own
 # apps/d2d/CMakeLists.txt. Downloaded once.
 FFMPEG_VERSION="9.0.2"
 FFMPEG_SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
-CACHE="${PATCH_DIR}/download-cache"
-mkdir -p "${CACHE}"
 FFMPEG_TAR="${CACHE}/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 if ! echo "${FFMPEG_SHA256}  ${FFMPEG_TAR}" | shasum -a 256 -c - >/dev/null 2>&1; then
 	curl -fL -o "${FFMPEG_TAR}.part" "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" || exit 1
@@ -132,14 +141,16 @@ cmake --build "${BUILD}/d2d" --target d2d d2d-launcher --parallel $NCPU || exit 
 "../MSPBuildSystem/common/build_app_bundle.sh" "skiplipo"
 cp "${BUILD}/d2d/apps/launcher/d2d-launcher.app/Contents/MacOS/d2d-launcher" "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/${EXECUTABLE_NAME}" || exit 1
 cp "${BUILD}/d2d/apps/d2d/d2d" "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/d2d" || exit 1
-strip -x "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/"* || exit 1
+# (Apple's tools by full path here and below: some build machines have GNU
+# ones that don't work first in the PATH)
+/usr/bin/strip -x "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/"* || exit 1
 cp LICENSE LEGAL.md README.md "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/"
 
 # bundle the /usr/local libraries (SDL3, OpenAL), then Qt
 cd ${BUILT_PRODUCTS_DIR}
 "../../MSPBuildSystem/common/copy_dependencies.sh" "${EXECUTABLE_FOLDER_PATH}/d2d" "${FRAMEWORKS_FOLDER_PATH}" || exit 1
 install_name_tool -add_rpath @executable_path/../Frameworks "${EXECUTABLE_FOLDER_PATH}/${EXECUTABLE_NAME}" || exit 1
-"${QT_DIR}/bin/macdeployqt" "${WRAPPER_NAME}" -verbose=1 || exit 1
+PATH="/usr/bin:/bin:${PATH}" "${QT_DIR}/bin/macdeployqt" "${WRAPPER_NAME}" -verbose=1 || exit 1
 
 # as D2Decomp's own package: the launcher needs only the cocoa, mac style and
 # Apple TLS / network plugins
@@ -154,7 +165,8 @@ rm -rf "${FRAMEWORKS_FOLDER_PATH}/QtSvg.framework" "${FRAMEWORKS_FOLDER_PATH}/Qt
 AGL="/System/Library/Frameworks/AGL.framework/Versions/A/AGL"
 find "${CONTENTS_FOLDER_PATH}" -type f | while read -r FILE; do
 	if otool -L "${FILE}" 2>/dev/null | grep -qF "${AGL}"; then
-		if nm -mu "${FILE}" | grep -q 'from AGL'; then
+		SYMBOLS="$(/usr/bin/nm -mu "${FILE}")" || exit 1
+		if grep -q 'from AGL' <<< "${SYMBOLS}"; then
 			echo "error: ${FILE} uses AGL" >&2
 			exit 1
 		fi

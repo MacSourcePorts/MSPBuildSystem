@@ -8,7 +8,7 @@
 # applied by the build script from MSPBuildSystem/d2decomped/msp-macos.patch.
 # Universal CMake build; SDL3 and OpenAL come from /usr/local, a Bink-only
 # FFmpeg is built by the script, and the launcher uses Qt 6.6.3 from ~/Qt
-# (installed with aqtinstall if it's missing: pip3 install aqtinstall). CMake
+# (the script installs it if it's missing). CMake
 # downloads StormLib and CLI11. The player supplies the Diablo II data.
 
 import os
