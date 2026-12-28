@@ -10,6 +10,11 @@ tar -xzvf alure-1.x.tar.gz
 cp ../../../daikatana-1.3/vendor/cmake-alure CMakeLists.txt
 export SOURCE_FOLDER=alure-1.x
 
+# Daikatana's voice MP3s peak above full scale, and libsndfile wraps those
+# samples around (loud crackling) unless it's told to clip them
+# https://github.com/maraakate/daikatana/issues/13
+patch -p1 -d ${SOURCE_FOLDER} < ../alure.diff || exit 1
+
 cd ..
 
 export CFLAGS="-mmacosx-version-min=10.9 -arch arm64 -arch x86_64"

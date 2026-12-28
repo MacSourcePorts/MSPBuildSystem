@@ -1,0 +1,13 @@
+--- a/src/codec_sndfile.cpp
++++ b/src/codec_sndfile.cpp
+@@ -88,6 +88,10 @@
+             read, write, tell
+         };
+         sndFile = sf_open_virtual(&streamIO, SFM_READ, &sndInfo, this);
++        // MP3s can decode above full scale; clip those samples instead of
++        // letting them wrap around when converted to 16-bit
++        if(sndFile)
++            sf_command(sndFile, SFC_SET_CLIPPING, NULL, SF_TRUE);
+     }
+ 
+     virtual ~sndStream()
