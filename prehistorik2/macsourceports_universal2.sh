@@ -4,7 +4,7 @@
 # it built as $2
 
 # game/app specific values
-export APP_VERSION="0.4.1"
+export APP_VERSION="0.5.0"
 export PRODUCT_NAME="Prehistorik 2 Reboot"
 export PROJECT_NAME="prehistorik2"
 export PORT_NAME="Prehistorik 2 Reboot"
@@ -64,7 +64,7 @@ for game in bb ja p2; do
 		-o build-msp/game_${game}.o build-msp/${game}/*.o || exit 1
 done
 clang "${FLAGS[@]}" \
-	main.c mixer.c sys_sdl2.c util.c xbr.c hd.c mac/datapath.c build-msp/game_*.o \
+	main.c mixer.c sys_sdl2.c util.c xbr.c hd.c hud.c mac/datapath.c build-msp/game_*.o \
 	/usr/local/lib/libSDL2-2.0.0.dylib /usr/local/lib/libmodplug.1.dylib \
 	-Wl,-headerpad_max_install_names \
 	-o build-msp/${EXECUTABLE_NAME} || exit 1
@@ -74,7 +74,7 @@ clang "${FLAGS[@]}" \
 cp build-msp/${EXECUTABLE_NAME} "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/${EXECUTABLE_NAME}" || exit 1
 
 # no game data is bundled
-cp LICENSE README.md THIRD_PARTY_LICENSES.md "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/" || exit 1
+cp LICENSE README.md THIRD_PARTY_LICENSES.md third_party/LilitaOne-OFL.txt "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/" || exit 1
 
 # bundle the /usr/local libraries (SDL2, modplug)
 cd ${BUILT_PRODUCTS_DIR}

@@ -131,10 +131,10 @@ index 4a220cc..bdcd120 100644
  		g_sys.init();
  		if (!screen_size_option && g_sys.get_pref_path && g_sys.get_pref_path()) { /* port: SETTINGS > WIDTH */
 diff --git a/p2/menu_ext.c b/p2/menu_ext.c
-index 25e46a3..fb45ff9 100644
+index 7bab838..2b6bd93 100644
 --- a/p2/menu_ext.c
 +++ b/p2/menu_ext.c
-@@ -504,12 +504,16 @@ void do_settings_screen() {
+@@ -511,12 +511,16 @@ void do_settings_screen() {
  		return;
  	}
  	int row = 0;
@@ -152,7 +152,7 @@ index 25e46a3..fb45ff9 100644
  			char line[32];
  			switch (i) {
  			case SETTING_HD:
-@@ -545,9 +549,9 @@ void do_settings_screen() {
+@@ -555,9 +559,9 @@ void do_settings_screen() {
  			break;
  		}
  		if (keys & OPT_KEY_UP) {
@@ -165,20 +165,10 @@ index 25e46a3..fb45ff9 100644
  			const int dir = (keys & OPT_KEY_LEFT) ? -1 : 1;
  			switch (row) {
 diff --git a/sys_sdl2.c b/sys_sdl2.c
-index c74b49c..4231d4f 100644
+index 21dbc98..8d676c2 100644
 --- a/sys_sdl2.c
 +++ b/sys_sdl2.c
-@@ -5,6 +5,9 @@
- #include "util.h"
- #include "xbr.h"
- #include "hd.h"
-+#ifdef __APPLE__
-+#include "mac/datapath.h"
-+#endif
- 
- #define COPPER_BARS_H 80
- #define MAX_SPRITES 256
-@@ -169,6 +172,14 @@ static void sdl2_set_screen_size(int w, int h, const char *caption, int scale, c
+@@ -170,6 +170,14 @@ static void sdl2_set_screen_size(int w, int h, const char *caption, int scale, c
  	} else {
  		print_warning("Unhandled filter '%s'", filter);
  	}
@@ -193,7 +183,15 @@ index c74b49c..4231d4f 100644
  	const int window_w = w * scale;
  	const int window_h = h * scale;
  	const int flags = (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE) | SDL_WINDOW_ALLOW_HIGHDPI; /* port: Retina */
-@@ -304,7 +315,11 @@ static const char *sdl2_get_pref_path() {
+@@ -301,11 +309,19 @@ static bool sdl2_get_fullscreen() {
+ 	return _window && (SDL_GetWindowFlags(_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+ }
+ 
++#ifdef __APPLE__
++#include "mac/datapath.h"
++#endif
++
+ static const char *sdl2_get_pref_path() {
  	static char *path;
  	if (!path) {
  		const char *test = getenv("BLUES_PREF_PATH"); /* tests: keep the player's settings untouched */
@@ -205,7 +203,7 @@ index c74b49c..4231d4f 100644
  	}
  	return path;
  }
-@@ -980,6 +995,7 @@ static bool sdl2_input_capture(int action) {
+@@ -1126,6 +1142,7 @@ static bool sdl2_input_capture(int action) {
  	}
  }
  
@@ -213,16 +211,18 @@ index c74b49c..4231d4f 100644
  /* --- the level editor window (mac/editor), a separate process of the app --- */
  
  #include <limits.h>
-@@ -1030,6 +1046,8 @@ static bool sdl2_open_editor(const char *data_path, int level) {
+@@ -1176,6 +1193,10 @@ static bool sdl2_open_editor(const char *data_path, int level) {
  	return true;
  }
  
++#else
++#define sdl2_open_editor 0 /* the settings screen leaves it out */
 +#endif /* NO_EDITOR */
 +
  static void sdl2_input_reset() {
  	memcpy(_keys, _default_keys, sizeof(_keys));
  	memcpy(_buttons, _default_buttons, sizeof(_buttons));
-@@ -1461,7 +1479,7 @@ static void sdl2_process_events() {
+@@ -1607,7 +1628,7 @@ static void sdl2_process_events() {
  				SDL_PauseAudio(paused);
  			}
  		}
@@ -231,16 +231,6 @@ index c74b49c..4231d4f 100644
  			break;
  		}
  		render_pause_overlay();
-@@ -1639,7 +1657,9 @@ struct sys_t g_sys = {
- 	.input_binding_text = sdl2_input_binding_text,
- 	.input_capture = sdl2_input_capture,
- 	.input_reset = sdl2_input_reset,
-+#ifndef NO_EDITOR
- 	.open_editor = sdl2_open_editor,
-+#endif
- 	.set_fullscreen = sdl2_set_fullscreen,
- 	.get_fullscreen = sdl2_get_fullscreen,
- 	.get_pref_path = sdl2_get_pref_path,
 diff --git a/util.c b/util.c
 index eb622f3..cac24d0 100644
 --- a/util.c
