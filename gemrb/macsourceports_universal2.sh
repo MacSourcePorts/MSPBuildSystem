@@ -25,15 +25,8 @@ else
 	echo "Leaving version at : $APP_VERSION"
 fi
 
-# Change CMakeLists.txt to fix issue with install_name_tool
-
-gsed -i '/get_filename_component(SDL_FULL_PATH "${SDL_LIB}" REALPATH)/a\
-\	get_filename_component(SDL_FULL_NAME "${SDL_FULL_PATH}" NAME)' gemrb/CMakeLists.txt
-
-gsed -i 's|\(ADD_CUSTOM_COMMAND(TARGET gemrb PRE_BUILD COMMAND ${CMAKE_INSTALL_NAME_TOOL} -id "@loader_path/../Frameworks/${SDL_BASENAME}"\) "${SDL_FULL_PATH}"|\1 "${BUNDLE_FRAMEWORK_PATH}/${SDL_FULL_NAME}"|' gemrb/CMakeLists.txt
-
-# Fix for crash with 0.9.5, remove when no longer needed
-gsed -i "s|FreeBSD|Darwin|" gemrb/CMakeLists.txt
+# FONTS_DIR: 0.9.6 needs it to compile but doesn't set it for the Mac bundle
+# layout. It's only a fallback, the Mac wrapper sets CustomFontPath at launch.
 
 rm -rf ${BUILT_PRODUCTS_DIR}
 mkdir ${BUILT_PRODUCTS_DIR}
@@ -44,6 +37,7 @@ cmake  \
 -DCMAKE_BUILD_TYPE=Release  \
 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.12  \
 -DCMAKE_PREFIX_PATH=/usr/local  \
+-DFONTS_DIR=/Library/Fonts  \
 -DPYTHON_LIBRARIES=/Library/Frameworks/Python.framework/Versions/${PYTHON_VERSION}/lib/libpython${PYTHON_VERSION}.dylib  \
 -DPYTHON_INCLUDE_DIRS=/Library/Frameworks/Python.framework/Versions/${PYTHON_VERSION}/include/python${PYTHON_VERSION}  \
 ..
@@ -61,7 +55,8 @@ source ../MSPBuildSystem/common/signing_values.local
 rm release/gemrb.app/Contents/Frameworks/libSDL2.dylib
 ln -s libSDL2-2.0.0.dylib release/gemrb.app/Contents/Frameworks/libSDL2.dylib
 
-rsync -a --exclude 'lib' --exclude 'Resources/English.lproj' --exclude 'Python.app' /Library/Frameworks/Python.framework release/gemrb.app/Contents/Frameworks/
+# bin is left out: pip puts unsigned tools there (ninja) that fail notarization
+rsync -a --exclude 'lib' --exclude '/Python.framework/Versions/*/bin' --exclude 'Resources/English.lproj' --exclude 'Python.app' /Library/Frameworks/Python.framework release/gemrb.app/Contents/Frameworks/
 
 # Hotfix for packaging issue
 rsync -a /Library/Frameworks/Python.framework/Versions/${PYTHON_VERSION}/lib/libpython${PYTHON_VERSION}.dylib release/gemrb.app/Contents/Frameworks/Python.framework/Versions/${PYTHON_VERSION}/lib/
@@ -97,6 +92,16 @@ cp /usr/local/lib/libfreetype.6.dylib release/gemrb.app/Contents/Frameworks
 "../MSPBuildSystem/common/copy_dependencies.sh" release/gemrb.app/Contents/Frameworks/libfreetype.6.dylib
 
 cp ../MSPBuildSystem/${PROJECT_NAME}/${ICONSFILENAME}.icns ${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}
+
+# Strip absolute rpaths (the build folder, /usr/local/lib) so the app only loads
+# its bundled libraries, through the main executable's Frameworks rpath
+for binary in release/gemrb.app/Contents/MacOS/gemrb release/gemrb.app/Contents/PlugIns/*.so release/gemrb.app/Contents/Frameworks/*.dylib; do
+	[ -L "${binary}" ] && continue
+	otool -l "${binary}" | sed -n 's|^ *path \(/.*\) (offset.*|\1|p' | sort -u | while read -r rpath; do
+		echo "Removing rpath ${rpath} from ${binary}"
+		install_name_tool -delete_rpath "${rpath}" "${binary}"
+	done
+done
 
 # sign and notarize
 "../MSPBuildSystem/common/sign_and_notarize.sh" "$1" entitlements
