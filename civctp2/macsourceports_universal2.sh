@@ -52,6 +52,7 @@ rm -rf ${BUILT_PRODUCTS_DIR}
 # C is pinned to C17: clang now defaults to C23, which rejects the K&R
 # function definitions in anet and freetype 1.3. va_arg(MapPoint) is fine
 # (MapPoint is trivially copyable) but clang errors on it by default.
+# iconv (font code pages) is in libc on Linux but a separate library on macOS.
 # FFmpeg movies: without them the intro shows a black screen until clicked.
 ./configure \
 	CC="clang -arch arm64 -arch x86_64" \
@@ -61,6 +62,7 @@ rm -rf ${BUILT_PRODUCTS_DIR}
 	CXXFLAGS="-O2 -Wno-non-pod-varargs" \
 	CPPFLAGS="-I/usr/local/include" \
 	LDFLAGS="-L/usr/local/lib" \
+	LIBS="-liconv" \
 	--enable-silent-rules \
 	--enable-ffmpeg4movies
 
