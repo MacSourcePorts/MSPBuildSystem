@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Pingus-*.dmg",
+        "sourcePortStub": "pingus",
+        "buildType": 1
+    }
+]

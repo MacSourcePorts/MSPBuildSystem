@@ -21,5 +21,6 @@ common/publish_config.json
 /freedink/download-cache
 /freesynd/download-cache
 /xu4/download-cache
+/pingus/download-cache
 buildbot/buildmaster/state.sqlite-*
 /d2decomped/download-cache
