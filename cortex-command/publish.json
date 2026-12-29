@@ -1,7 +1,7 @@
 [
     {
         "filenameGlob": "Cortex Command-*.dmg",
-        "sourcePortStub": "cortexcommand",
+        "sourcePortStub": "cccp",
         "buildType": 1
     }
 ]
