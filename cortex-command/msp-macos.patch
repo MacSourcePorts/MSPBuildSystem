@@ -1,0 +1,43 @@
+diff --git a/Source/System/System.cpp b/Source/System/System.cpp
+index 9668cd69d..ea619e887 100644
+--- a/Source/System/System.cpp
++++ b/Source/System/System.cpp
+@@ -21,6 +21,7 @@
+ 
+ #ifdef __APPLE__
+ #include <CoreFoundation/CoreFoundation.h>
++#include <SDL3/SDL_filesystem.h>
+ #endif
+ 
+ #include <algorithm>
+@@ -79,6 +80,30 @@ void System::Initialize(const char* thisExePathAndName) {
+ 
+ 		if (std::filesystem::exists(bundlePath) && bundlePath.extension() == ".app") {
+ 			auto workingDirPath = bundlePath.parent_path();
++
++			// If the game data is inside the bundle, run from ~/Library/Application Support/CortexCommand instead of the folder the app is in.
++			// Mods, saves, settings, screenshots and logs go there, next to a link to the data in the bundle.
++			// The link is checked on every launch since the app can be moved. A real Data folder there is left alone and used.
++			if (auto bundledData = bundlePath / "Contents/Resources/Data"; std::filesystem::exists(bundledData)) {
++				const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME);
++				if (!home) {
++					RTEAbort("Could not find the home folder!");
++				}
++				workingDirPath = std::filesystem::path(home) / "Library/Application Support/CortexCommand";
++
++				std::error_code error;
++				std::filesystem::create_directories(workingDirPath, error);
++				auto dataLink = workingDirPath / "Data";
++				if (std::filesystem::is_symlink(dataLink) && std::filesystem::read_symlink(dataLink, error) != bundledData) {
++					std::filesystem::remove(dataLink, error);
++				}
++				if (!std::filesystem::exists(std::filesystem::symlink_status(dataLink))) {
++					std::filesystem::create_directory_symlink(bundledData, dataLink, error);
++				}
++				if (!std::filesystem::exists(dataLink)) {
++					RTEAbort("Could not set up the game's folder at " + workingDirPath.generic_string() + ": " + error.message());
++				}
++			}
+ 			std::filesystem::current_path(workingDirPath);
+ 			s_WorkingDirectory = workingDirPath.generic_string();
+ 		}
