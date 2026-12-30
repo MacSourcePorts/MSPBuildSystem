@@ -1,0 +1,502 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 25d662f16..e2a1de07c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -44,7 +44,7 @@ IF (EXISTS ${CMAKE_SOURCE_DIR}/.svn AND NOT DEFINED FTE_REVISON)
+ ENDIF()
+ IF (EXISTS ${CMAKE_SOURCE_DIR}/.git AND NOT DEFINED FTE_REVISON)
+ 	EXECUTE_PROCESS(COMMAND
+-		git describe --always --long --dirty
++		git describe --always --long
+ 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+ 		OUTPUT_VARIABLE FTE_REVISON_GIT
+ 		ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
+@@ -124,7 +124,7 @@ ENDIF()
+ 
+ # libepoll-shim needs to be installed on the BSDs and Mac OSX to get 
+ # some of the server code to compile and work correctly on those platforms - Brad
+-IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 	INCLUDE(FetchContent)
+ 	FetchContent_Declare(
+ 		epoll-shim
+@@ -335,6 +335,10 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DFTE_LIBRARY_PATH=${CMAKE_INSTALL_FULL_LIBD
+ FUNCTION(EMBED_PLUGIN_META PLUGNAME PLUGTITLE PLUGDESC)
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES OUTPUT_NAME "${PLUGNAME}")
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES PREFIX "fteplug_")
++	IF(APPLE)	#ld64 has no --no-undefined, and a zip on the end of a library breaks its code signature.
++		SET(INSTALLTARGS ${INSTALLTARGS} "plug_${PLUGNAME}" PARENT_SCOPE)
++		RETURN()
++	ENDIF()
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES LINK_FLAGS "-Wl,--no-undefined")
+ 	SET(INSTALLTARGS ${INSTALLTARGS} "plug_${PLUGNAME}" PARENT_SCOPE)
+ 	#sadly we need to use a temp zip file, because otherwise zip insists on using zip64 extensions which breaks zip -A (as well as any attempts to read any files).
+@@ -580,7 +584,7 @@ ELSEIF(UNIX AND NOT FTE_USE_SDL)	#linux(ish)
+ 		ENDIF()
+ 	ENDIF()
+ 
+-	IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++	IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 		FIND_LIBRARY(epoll-shim REQUIRED)
+ 		INCLUDE_DIRECTORIES(${EPOLL_INC_DIR})
+ 		SET(FTESV_LIBS ${FTESV_LIBS} epoll-shim)
+@@ -1151,7 +1155,7 @@ ELSE()
+ 			${FTE_CLIENT_FILES}
+ 			${FTE_SERVER_FILES}
+ 		)
+-		IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			SET(FTE_INCLUDES ${FTE_INCLUDES} "${EPOLL_INC_DIR}")
+ 			SET(FTE_LIBS ${FTE_LIBS} epoll-shim)
+@@ -1259,7 +1263,7 @@ ELSE()
+ 		SET_TARGET_PROPERTIES(qtv PROPERTIES COMPILE_DEFINITIONS "${FTE_REVISON};${FTE_LIB_DEFINES}")
+ 		IF(WIN32)
+ 			TARGET_LINK_LIBRARIES(qtv ws2_32 winmm ${SYS_LIBS} ${FTEQTV_LIBS})
+-		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			# Add Epoll-shim for the kqueue Unixes here - Brad
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			TARGET_INCLUDE_DIRECTORIES(qtv PUBLIC "${EPOLL_INC_DIR}")
+@@ -1311,7 +1315,7 @@ ELSE()
+ 		SET_TARGET_PROPERTIES(httpserver PROPERTIES COMPILE_DEFINITIONS "WEBSERVER;WEBSVONLY;${FTE_REVISON}")
+ 		IF(WIN32)
+ 			TARGET_LINK_LIBRARIES(httpserver ws2_32)
+-		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			TARGET_INCLUDE_DIRECTORIES(httpserver PUBLIC "${EPOLL_INC_DIR}")
+ 			TARGET_LINK_LIBRARIES(httpserver epoll-shim)
+diff --git a/engine/client/in_sdl.c b/engine/client/in_sdl.c
+index a00d0247d..0543bd3a0 100644
+--- a/engine/client/in_sdl.c
++++ b/engine/client/in_sdl.c
+@@ -1963,6 +1963,10 @@ void Sys_SendKeyEvents(void)
+ #if SDL_VERSION_ATLEAST(2,0,0)
+ 		case SDL_FINGERDOWN:
+ 		case SDL_FINGERUP:
++#ifdef __APPLE__
++			if (SDL_GetTouchDeviceType(event.tfinger.touchId) != SDL_TOUCH_DEVICE_DIRECT)
++				break;	//fingers on a trackpad. they also move the mouse, so aren't touches on the screen.
++#endif
+ 			{
+ 				uint32_t thefinger = SDL_GiveFinger(-1, event.tfinger.touchId, event.tfinger.fingerId, event.type==SDL_FINGERUP);
+ 				IN_MouseMove(thefinger, true, event.tfinger.x * vid.pixelwidth, event.tfinger.y * vid.pixelheight, 0, event.tfinger.pressure);
+@@ -1970,6 +1974,10 @@ void Sys_SendKeyEvents(void)
+ 			}
+ 			break;
+ 		case SDL_FINGERMOTION:
++#ifdef __APPLE__
++			if (SDL_GetTouchDeviceType(event.tfinger.touchId) != SDL_TOUCH_DEVICE_DIRECT)
++				break;	//fingers on a trackpad. they also move the mouse, so aren't touches on the screen.
++#endif
+ 			{
+ 				uint32_t thefinger = SDL_GiveFinger(-1, event.tfinger.touchId, event.tfinger.fingerId, false);
+ 				IN_MouseMove(thefinger, true, event.tfinger.x * vid.pixelwidth, event.tfinger.y * vid.pixelheight, 0, event.tfinger.pressure);
+@@ -1989,7 +1997,17 @@ void Sys_SendKeyEvents(void)
+ #endif
+ 			which = INS_MouseID(event.button.which);
+ 			if (!mouseactive)
++			{
++#ifdef __APPLE__
++				//sdl gives the position in points, but we need pixels. these differ on retina displays.
++				int ww = 0, wh = 0;
++				SDL_GetWindowSize(sdlwindow, &ww, &wh);
++				if (ww > 0 && wh > 0)
++					IN_MouseMove(which, true, (float)event.motion.x * vid.pixelwidth / ww, (float)event.motion.y * vid.pixelheight / wh, 0, 0);
++				else
++#endif
+ 				IN_MouseMove(which, true, event.motion.x, event.motion.y, 0, 0);
++			}
+ 			else
+ 				IN_MouseMove(which, false, event.motion.xrel, event.motion.yrel, 0, 0);
+ 			break;
+diff --git a/engine/client/m_download.c b/engine/client/m_download.c
+index 2d618c1b1..89bbc18ca 100644
+--- a/engine/client/m_download.c
++++ b/engine/client/m_download.c
+@@ -2155,16 +2155,27 @@ static int QDECL PM_EnumeratedPlugin (const char *name, qofs_t size, time_t mtim
+ 	//FIXME: should be checking whether there's a package that provides the file...
+ 
+ 
+-	f = FS_OpenVFS(name, "rb", fsroot);
+-	if (f)
++#ifdef __APPLE__
++	//a zip on the end of a library breaks its code signature, so an app's own plugins have no metadata. they do always match its engine.
++	if (fsroot == FS_BINARYPATH)
++		metainfo = Z_StrDupf("package fteplug_%s\nver \"%s\"\ncategory Plugins\ntitle \"%s\"\ngamedir \"\"\n}\n", vmname, STRINGIFY(SVNREVISION), vmname);
++	else
++#endif
+ 	{
+-		char qhash[16];
+-		metainfo = PM_GetMetaTextFromFile(f, name, qhash, sizeof(qhash));
+-		VFS_CLOSE(f);
++		f = FS_OpenVFS(name, "rb", fsroot);
++		if (f)
++		{
++			char qhash[16];
++			metainfo = PM_GetMetaTextFromFile(f, name, qhash, sizeof(qhash));
++			VFS_CLOSE(f);
++		}
+ 	}
+ 
+ 	return PM_FileInstalled_Internal(pkgname, "Plugins/", vmname, name, fsroot, DPF_PLUGIN|DPF_TRUSTED, metainfo,
+-#ifdef ENABLEPLUGINSBYDEFAULT
++#ifdef __APPLE__
++			//these change the hud or go online by themselves, so leave them for the user to enable in the downloads menu.
++			strcmp(vmname, "ezhud") && strcmp(vmname, "qi") && strcmp(vmname, "irc")
++#elif defined(ENABLEPLUGINSBYDEFAULT)
+ 			true
+ #else
+ 			false
+diff --git a/engine/client/r_2d.c b/engine/client/r_2d.c
+index 9b3793ce5..8ee79f0b4 100644
+--- a/engine/client/r_2d.c
++++ b/engine/client/r_2d.c
+@@ -1400,9 +1400,11 @@ void R2D_Console_Resize(void)
+ 		}
+ 		else
+ 		{
++#ifndef __APPLE__	//on retina displays this makes everything twice the size that it is on other displays.
+ 			if (vid.dpi_y)
+ 				cheight = (480 * 96) / vid.dpi_y;
+ 			else
++#endif
+ 				cheight = 480;
+ 		}
+ 	}
+diff --git a/engine/client/snd_al.c b/engine/client/snd_al.c
+index 058ae7a05..a653fdd70 100644
+--- a/engine/client/snd_al.c
++++ b/engine/client/snd_al.c
+@@ -1312,6 +1312,10 @@ static qboolean OpenAL_InitLibrary(void)
+ 		openallib = Sys_LoadLibrary("OpenAL32", openalfuncs);
+ 		if (!openallib)
+ 			openallib = Sys_LoadLibrary("soft_oal", openalfuncs);
++#elif defined(__APPLE__)
++		openallib = Sys_LoadLibrary("@executable_path/../Frameworks/libopenal.1.dylib", openalfuncs);
++		if (!openallib)
++			openallib = Sys_LoadLibrary("/System/Library/Frameworks/OpenAL.framework/OpenAL", openalfuncs);
+ #else
+ 		openallib = Sys_LoadLibrary("libopenal.so.1", openalfuncs);
+ 		if (!openallib)
+diff --git a/engine/client/sys_sdl.c b/engine/client/sys_sdl.c
+index 8c50a24d8..d1dfe1a0b 100644
+--- a/engine/client/sys_sdl.c
++++ b/engine/client/sys_sdl.c
+@@ -78,7 +78,7 @@ qboolean Sys_RandomBytes(qbyte *string, int len)
+     CryptReleaseContext(prov, 0);
+     return true;
+ }
+-#elif defined(__linux__) || defined(BSD)
++#elif defined(__linux__) || defined(BSD) || defined(__APPLE__)
+ qboolean Sys_RandomBytes(qbyte *string, int len)
+ {
+ 	qboolean res = false;
+@@ -471,17 +471,17 @@ qboolean Sys_Rename (const char *oldfname, const char *newfname)
+ }
+ 
+ #ifndef _WIN32
+-#if _POSIX_C_SOURCE >= 200112L
++#if _POSIX_C_SOURCE >= 200112L || defined(__APPLE__)
+ 	#include <sys/statvfs.h>
+ #endif
+ qboolean Sys_GetFreeDiskSpace(const char *path, quint64_t *freespace)
+ {
+-#if _POSIX_C_SOURCE >= 200112L
++#if _POSIX_C_SOURCE >= 200112L || defined(__APPLE__)
+ 	//posix 2001
+ 	struct statvfs inf;
+ 	if(0==statvfs(path, &inf))
+ 	{
+-		*freespace = inf.f_bsize*(quint64_t)inf.f_bavail;
++		*freespace = inf.f_frsize*(quint64_t)inf.f_bavail;
+ 		return true;
+ 	}
+ #endif
+@@ -1344,7 +1344,7 @@ void Sys_CloseTerminal (void)
+ 		con_stdin = NULL;
+ 	}
+ }
+-#elif defined(__unix__) && !defined(__ANDROID__)
++#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)
+ #include <errno.h>
+ qboolean Sys_InitTerminal(void)
+ {
+@@ -1410,6 +1410,49 @@ void Sys_CloseTerminal (void)
+ }
+ #endif
+ 
++#ifdef __APPLE__
++//Finder starts apps with / as the working directory, so an app has to find its own way to the game data.
++static void Sys_MacAppBundle(quakeparms_t *parms)
++{
++	static char basedir[MAX_OSPATH];
++	static char plugindir[MAX_OSPATH];
++	const char *home = getenv("HOME");
++	const char *contents = parms->binarydir?strstr(parms->binarydir, ".app/Contents/"):NULL;
++	const char *s;
++
++	//openssl knows no certificates of its own. these are the system's.
++	setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem", false);
++
++	if (!contents)
++		return;	//not in an app bundle. keep using the working directory.
++
++	//the folder the app is in, if that's a quake folder.
++	for (s = contents; s > parms->binarydir && s[-1] != '/'; s--)
++		;
++	Q_snprintfz(basedir, sizeof(basedir), "%.*sid1/pak0.pak", (int)(s-parms->binarydir), parms->binarydir);
++	if (access(basedir, R_OK) == 0)
++		basedir[s-parms->binarydir] = 0;
++	else if (home && *home)
++	{
++		Q_snprintfz(basedir, sizeof(basedir), "%s/Library/Application Support/Quake/", home);
++		mkdir(basedir, 0755);
++	}
++	else
++		*basedir = 0;
++	if (*basedir)
++		parms->basedir = basedir;
++
++	//plugins are code, so they're not in Resources.
++	Q_snprintfz(plugindir, sizeof(plugindir), "%.*s/Contents/PlugIns/", (int)(contents+4-parms->binarydir), parms->binarydir);
++#if !SDL_VERSION_ATLEAST(3, 0, 0)
++	SDL_free((char*)parms->binarydir);
++	parms->binarydir = SDL_strdup(plugindir);	//Sys_Quit frees it.
++#else
++	parms->binarydir = plugindir;
++#endif
++}
++#endif
++
+ #if SDL_VERSION_ATLEAST(3,0,0)
+ #define SDL_MAIN_USE_CALLBACKS
+ #include <SDL3/SDL_main.h>
+@@ -1437,6 +1480,9 @@ int QDECL main(int argc, char **argv)
+ 	parms.basedir = "./";
+ #endif
+ 	parms.binarydir = SDL_GetBasePath();
++#ifdef __APPLE__
++	Sys_MacAppBundle(&parms);
++#endif
+ 
+ 	parms.argc = argc;
+ 	parms.argv = (const char**)argv;
+diff --git a/engine/common/common.c b/engine/common/common.c
+index c198aa01e..8a7f310a7 100644
+--- a/engine/common/common.c
++++ b/engine/common/common.c
+@@ -975,9 +975,9 @@ void MSG_WriteBits(sizebuf_t *msg, int value, int bits)
+ 
+ 	if (bits < 0)
+ 	{	//negative means sign extension on reading
++		bits = -bits;	//before the shifts: shifting by a negative count is undefined, and clang drops this whole block over it
+ 		if (value & (1u<<(bits-1)))
+-			value |= ~1u<<bits;	//sign extend, just in case it matters (rawbytes with bits < n*8)...
+-		bits = -bits;
++			value |= ~0u<<bits;	//sign extend, just in case it matters (rawbytes with bits < n*8)...
+ 	}
+ 
+ 	switch( msg->packing )
+@@ -994,7 +994,7 @@ void MSG_WriteBits(sizebuf_t *msg, int value, int bits)
+ 		break;
+ #ifdef HUFFNETWORK
+ 	case SZ_HUFFMAN:
+-		if( msg->maxsize - msg->cursize < 4 )
++		if( msg->maxsize - msg->cursize < 16 )	//32 bits can take more than 4 bytes once huffman coded
+ 		{
+ 			if (!msg->allowoverflow)
+ 			msg->overflowed = true;
+@@ -6335,7 +6335,6 @@ static int COM_WorkerThread(void *arg)
+ 	struct com_worker_s *thread = arg;
+ 	int group = WG_LOADER;
+ 	Sys_LockConditional(com_workercondition[group]);
+-	com_liveworkers[group]++;
+ 	for(;;)
+ 	{
+ 		while(COM_DoWork(group, true))
+@@ -6374,6 +6373,22 @@ static int COM_WorkerThread(void *arg)
+ 	COM_AddWork(WG_MAIN, COM_WorkerSync_WorkerStopped, thread, NULL, 0, group);
+ 	return 0;
+ }
++static void COM_StartWorker(int i)
++{
++	//count it as live right away instead of once it gets to run, otherwise anything that syncs with the workers before then (like when quitting) doesn't know to wait for it.
++	Sys_LockConditional(com_workercondition[WG_LOADER]);
++	com_liveworkers[WG_LOADER]++;
++	Sys_UnlockConditional(com_workercondition[WG_LOADER]);
++
++	com_worker[i].request = WR_NONE;
++	com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++	if (!com_worker[i].thread)
++	{
++		Sys_LockConditional(com_workercondition[WG_LOADER]);
++		com_liveworkers[WG_LOADER]--;
++		Sys_UnlockConditional(com_workercondition[WG_LOADER]);
++	}
++}
+ static void Sys_ErrorThread(void *ctx, void *data, size_t a, size_t b)
+ {
+ 	if (ctx)
+@@ -6487,8 +6502,7 @@ void COM_WorkerUnlock(void)
+ 		//lower thread indexes need to be (re)created
+ 		if (!com_worker[i].thread)
+ 		{
+-			com_worker[i].request = WR_NONE;
+-			com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++			COM_StartWorker(i);
+ 			if (com_worker[i].thread)
+ 				restarted = true;
+ 		}
+@@ -6696,8 +6710,7 @@ static void QDECL COM_WorkerCount_Change(cvar_t *var, char *oldvalue)
+ 			//lower thread indexes need to be created
+ 			if (!com_worker[i].thread)
+ 			{
+-				com_worker[i].request = WR_NONE;
+-				com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++				COM_StartWorker(i);
+ 			}
+ 		}
+ 	}
+diff --git a/engine/common/fs.c b/engine/common/fs.c
+index 92a816d07..1d2366c62 100644
+--- a/engine/common/fs.c
++++ b/engine/common/fs.c
+@@ -5984,7 +5984,7 @@ static void Sys_FindBaseDirs(const char *poshname, const char *gamename, void (*
+ 	}
+ }
+ #else
+-#if (defined(__linux__) || defined(__unix__) || defined(__apple__)) && !defined(ANDROID)
++#if (defined(__linux__) || defined(__unix__) || defined(__APPLE__)) && !defined(ANDROID)
+ #include <sys/stat.h>
+ 
+ static qboolean Sys_SteamLibraryHasFile(char *basepath, int basepathlen, char *librarypath, char *steamdir, char *fname)	//returns the base system path
+@@ -6052,6 +6052,11 @@ static qboolean Sys_SteamDirsWithFile(char *steamdir, char *fname, void(*callbac
+ 	char *userhome = getenv("HOME");
+ 	if (userhome && *userhome)
+ 	{
++#ifdef __APPLE__
++		Q_snprintfz(libdirs,sizeof(libdirs), "%s/Library/Application Support/Steam/steamapps/libraryfolders.vdf", userhome);
++		if (Sys_SteamParseLibraries(callback,ctx, FS_MallocFile(libdirs, FS_SYSTEM, NULL), steamdir, fname))
++			return true;
++#endif
+ 		Q_snprintfz(libdirs,sizeof(libdirs), "%s/.steam/steam/steamapps/libraryfolders.vdf", userhome);
+ 		if (Sys_SteamParseLibraries(callback,ctx, FS_MallocFile(libdirs, FS_SYSTEM, NULL), steamdir, fname))
+ 			return true;
+@@ -6077,7 +6082,7 @@ static qboolean Sys_DoDirectoryPrompt(char *basepath, size_t basepathsize, const
+ //#define Sys_DoDirectoryPrompt(bp,bps,game,savename) false
+ #endif
+ 
+-#if (defined(__linux__) || defined(__unix__) || defined(__apple__)) && !defined(ANDROID)
++#if (defined(__linux__) || defined(__unix__) || defined(__APPLE__)) && !defined(ANDROID)
+ static void Sys_XDGHasDirectory(const char *gamename, void (*callback) (void *ctx, const char *basepath), void *ctx)
+ {	//returns true if the gamedir can be found, and fills in the basepath.
+ 	struct stat sb;
+@@ -6120,6 +6125,37 @@ static void Sys_XDGHasDirectory(const char *gamename, void (*callback) (void *ct
+ }
+ #endif
+ 
++#ifdef __APPLE__
++static void Sys_MacHasDirectory(const char *gamename, void (*callback) (void *ctx, const char *basepath), void *ctx)
++{	//game data in ~/Library/Application Support/<game>, where other Mac ports of the same games look for it.
++	static const struct
++	{
++		const char *gamename;
++		const char *folder;
++		const char *file;
++	} games[] = {
++		{"quake",	"Quake",	"id1/pak0.pak"},
++		{"quake2",	"Quake2",	"baseq2/pak0.pak"},
++		{"quake3",	"Quake3",	"baseq3/pak0.pk3"},
++		{"hexen2",	"Hexen2",	"data1/pak0.pak"},
++	};
++	char basedir[MAX_OSPATH];
++	const char *userhome = getenv("HOME");
++	size_t i;
++	if (!userhome || !*userhome)
++		return;
++	for (i = 0; i < countof(games); i++)
++	{
++		if (strcmp(gamename, games[i].gamename))
++			continue;
++		if (Q_snprintfz(basedir,sizeof(basedir), "%s/Library/Application Support/%s/", userhome, games[i].folder))
++			continue;	//overflow.
++		if (0==access(va("%s%s", basedir, games[i].file), R_OK))
++			callback(ctx, basedir);
++	}
++}
++#endif
++
+ static void Sys_FindBaseDirs(const char *poshname, const char *gamename, void (*callback) (void *ctx, const char *basepath), void *ctx)
+ {
+ 	if (!*gamename)
+@@ -6131,6 +6167,10 @@ static void Sys_FindBaseDirs(const char *poshname, const char *gamename, void (*
+ #endif
+ 	}
+ 
++#ifdef __APPLE__
++	Sys_MacHasDirectory(gamename, callback,ctx);
++#endif
++
+ 	if (!strcmp(gamename, "quake_rerel"))
+ 	{
+ 		Sys_SteamDirsWithFile("Quake/rerelease", "id1/pak0.pak", callback,ctx);
+diff --git a/engine/gl/gl_shader.c b/engine/gl/gl_shader.c
+index 5fadac716..cbe25729c 100644
+--- a/engine/gl/gl_shader.c
++++ b/engine/gl/gl_shader.c
+@@ -8593,7 +8593,7 @@ void R_RemapShader(const char *sourcename, const char *destname, float timeoffse
+ 					n = Hash_Get(&shader_active_hash, cleandstname);
+ 
+ 					// if one of our shaders is made for lightmaps, check through the rest until we find one more suitable
+-					if ((n->usageflags ^ o->usageflags) & SUF_LIGHTMAP)
++					if (n && ((n->usageflags ^ o->usageflags) & SUF_LIGHTMAP))
+ 					{
+ 						shader_t *n_f = n;
+ 						while (n)
+diff --git a/engine/qclib/execloop.h b/engine/qclib/execloop.h
+index 6821bb00e..5b458d090 100644
+--- a/engine/qclib/execloop.h
++++ b/engine/qclib/execloop.h
+@@ -877,6 +877,7 @@ reeval:
+ 	case OP_CALL1:
+ 	case OP_CALL0:
+ 		{
++			int callerprogs;	//callprogs won't survive a builtin that runs more qc, like externcall.
+ 			int newpr;
+ 			unsigned int fnum;
+ 			RUNAWAYCHECK();
+@@ -890,7 +891,7 @@ reeval:
+ 
+ 			glob = NULL;	//try to derestrict it.
+ 
+-			progfuncs->funcs.callprogs=prinst.pr_typecurrent;			//so we can revert to the right caller.
++			progfuncs->funcs.callprogs=callerprogs=prinst.pr_typecurrent;			//so we can revert to the right caller.
+ 			newpr = (fnum & 0xff000000)>>24;	//this is the progs index of the callee
+ 			fnum &= ~0xff000000;				//the callee's function index.
+ 
+@@ -898,7 +899,7 @@ reeval:
+ 			errorif (!PR_SwitchProgsParms(progfuncs, newpr) || !fnum || fnum > pr_progs->numfunctions)
+ 			{
+ 				char *msg = fnum?"OP_CALL references invalid function in %s\n":"NULL function from qc (inside %s).\n";
+-				PR_SwitchProgsParms(progfuncs, progfuncs->funcs.callprogs);
++				PR_SwitchProgsParms(progfuncs, callerprogs);
+ 
+ 				glob = pr_globals;
+ 				if (!progfuncs->funcs.debug_trace)
+@@ -938,12 +939,12 @@ reeval:
+ 				}
+ 				else
+ 					PR_RunError (&progfuncs->funcs, "Bad builtin call number - %i", -newf->first_statement);
+-				PR_SwitchProgsParms(progfuncs, (progsnum_t)progfuncs->funcs.callprogs);
++				PR_SwitchProgsParms(progfuncs, (progsnum_t)callerprogs);
+ 
+ 				//decide weather non debugger wants to start debugging.
+ 				return prinst.pr_xstatement;
+ 			}
+-			s = PR_EnterFunction (progfuncs, newf, progfuncs->funcs.callprogs);
++			s = PR_EnterFunction (progfuncs, newf, callerprogs);
+ 			st = &pr_statements[s];
+ 		}
+ 		

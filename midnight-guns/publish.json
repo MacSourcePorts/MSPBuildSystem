@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Midnight Guns-*.dmg",
+        "sourcePortStub": "midnightguns",
+        "buildType": 1
+    }
+]

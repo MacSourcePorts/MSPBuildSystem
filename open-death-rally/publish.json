@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Open Death Rally-*.dmg",
+        "sourcePortStub": "opendeathrally",
+        "buildType": 1
+    }
+]

@@ -1,0 +1,752 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7ac26e202..bea98eb59 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -44,7 +44,7 @@ IF (EXISTS ${CMAKE_SOURCE_DIR}/.svn AND "${FTE_REVISON}" STREQUAL "")
+ ENDIF()
+ IF (EXISTS ${CMAKE_SOURCE_DIR}/.git AND "${FTE_REVISON}" STREQUAL "")
+ 	EXECUTE_PROCESS(COMMAND
+-		git describe --always --long --dirty
++		git describe --always --long
+ 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+ 		OUTPUT_VARIABLE FTE_REVISON_GIT
+ 		ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
+@@ -124,7 +124,7 @@ ENDIF()
+ 
+ # libepoll-shim needs to be installed on the BSDs and Mac OSX to get 
+ # some of the server code to compile and work correctly on those platforms - Brad
+-IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 	INCLUDE(FetchContent)
+ 	FetchContent_Declare(
+ 		epoll-shim
+@@ -331,6 +331,10 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DFTE_LIBRARY_PATH=${CMAKE_INSTALL_FULL_LIBD
+ FUNCTION(EMBED_PLUGIN_META PLUGNAME PLUGTITLE PLUGDESC)
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES OUTPUT_NAME "${PLUGNAME}")
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES PREFIX "fteplug_")
++	IF(APPLE)	#ld64 has no --no-undefined, and a zip on the end of a library breaks its code signature.
++		SET(INSTALLTARGS ${INSTALLTARGS} "plug_${PLUGNAME}" PARENT_SCOPE)
++		RETURN()
++	ENDIF()
+ 	SET_TARGET_PROPERTIES(plug_${PLUGNAME} PROPERTIES LINK_FLAGS "-Wl,--no-undefined")
+ 	SET(INSTALLTARGS ${INSTALLTARGS} "plug_${PLUGNAME}" PARENT_SCOPE)
+ 	#sadly we need to use a temp zip file, because otherwise zip insists on using zip64 extensions which breaks zip -A (as well as any attempts to read any files).
+@@ -523,7 +527,7 @@ ELSEIF(UNIX AND NOT FTE_USE_SDL)	#linux(ish)
+ 		ENDIF()
+ 	ENDIF()
+ 
+-	IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++	IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 		FIND_LIBRARY(epoll-shim REQUIRED)
+ 		INCLUDE_DIRECTORIES(${EPOLL_INC_DIR})
+ 		SET(FTESV_LIBS ${FTESV_LIBS} epoll-shim)
+@@ -1092,7 +1096,7 @@ ELSE()
+ 			${FTE_CLIENT_FILES}
+ 			${FTE_SERVER_FILES}
+ 		)
+-		IF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		IF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			SET(FTE_INCLUDES ${FTE_INCLUDES} "${EPOLL_INC_DIR}")
+ 			SET(FTE_LIBS ${FTE_LIBS} epoll-shim)
+@@ -1200,7 +1204,7 @@ ELSE()
+ 		SET_TARGET_PROPERTIES(qtv PROPERTIES COMPILE_DEFINITIONS "${FTE_REVISON};${FTE_LIB_DEFINES}")
+ 		IF(WIN32)
+ 			TARGET_LINK_LIBRARIES(qtv ws2_32 winmm ${SYS_LIBS} ${FTEQTV_LIBS})
+-		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			# Add Epoll-shim for the kqueue Unixes here - Brad
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			TARGET_INCLUDE_DIRECTORIES(qtv PUBLIC "${EPOLL_INC_DIR}")
+@@ -1250,7 +1254,7 @@ ELSE()
+ 		SET_TARGET_PROPERTIES(httpserver PROPERTIES COMPILE_DEFINITIONS "WEBSERVER;WEBSVONLY;${FTE_REVISON}")
+ 		IF(WIN32)
+ 			TARGET_LINK_LIBRARIES(httpserver ws2_32)
+-		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD" OR CMAKE_SYSTEM_NAME MATCHES "Darwin")
++		ELSEIF(CMAKE_SYSTEM_NAME MATCHES "BSD")
+ 			FIND_LIBRARY(epoll-shim REQUIRED)
+ 			TARGET_INCLUDE_DIRECTORIES(httpserver PUBLIC "${EPOLL_INC_DIR}")
+ 			TARGET_LINK_LIBRARIES(httpserver epoll-shim)
+diff --git a/engine/client/cl_input.c b/engine/client/cl_input.c
+index 0fbe88ad5..d5497703f 100644
+--- a/engine/client/cl_input.c
++++ b/engine/client/cl_input.c
+@@ -2726,10 +2726,13 @@ static void CL_SendUserinfoUpdate(void)
+ 
+ 	if (seat < max(1,cl.splitclients))
+ 	{
+-		if (sendsize > 1023)
++		//blobs are sent as base64, which has to fit in what's left of the reliable buffer (along with the command around it).
++		int room = cls.netchan.message.maxsize - cls.netchan.message.cursize - (int)strlen(key)*2 - 64;
++		size_t maxsend = bound(3, room/4*3, 1023);	//should be a multiple of 3
++		if (sendsize > maxsend)
+ 		{
+ 			final = false;
+-			sendsize = 1023;	//should be a multiple of 3
++			sendsize = maxsend;
+ 		}
+ 
+ 		if (!InfoBuf_EncodeString(key, strlen(key), enckey, sizeof(enckey)) ||
+diff --git a/engine/client/cl_parse.c b/engine/client/cl_parse.c
+index 690a23a49..989fe891f 100644
+--- a/engine/client/cl_parse.c
++++ b/engine/client/cl_parse.c
+@@ -1888,6 +1888,10 @@ void CL_RequestNextDownload (void)
+ 				else
+ 				{
+ 		//			CL_SendClientCommand("prespawn %i 0 %i", cl.servercount, cl.worldmodel->checksum2);
++					//q2/q3 bsps: servers from before checksum2 became a crc32 only accept the md4 one. newer servers accept either.
++					if (cl.worldmodel->fromgame == fg_quake2 || cl.worldmodel->fromgame == fg_quake3)
++						CL_SendClientCommand(true, prespawn_name, cl.servercount, cl.worldmodel->checksum);
++					else
+ 					CL_SendClientCommand(true, prespawn_name, cl.servercount, COM_RemapMapChecksum(cl.worldmodel, LittleLong(cl.worldmodel->checksum2)));
+ 				}
+ 			}
+diff --git a/engine/client/in_sdl.c b/engine/client/in_sdl.c
+index a9e6662e1..de9783ada 100644
+--- a/engine/client/in_sdl.c
++++ b/engine/client/in_sdl.c
+@@ -1323,6 +1323,10 @@ void Sys_SendKeyEvents(void)
+ #if SDL_MAJOR_VERSION >= 2
+ 		case SDL_FINGERDOWN:
+ 		case SDL_FINGERUP:
++#ifdef __APPLE__
++			if (SDL_GetTouchDeviceType(event.tfinger.touchId) != SDL_TOUCH_DEVICE_DIRECT)
++				break;	//fingers on a trackpad. they also move the mouse, so aren't touches on the screen.
++#endif
+ 			{
+ 				uint32_t thefinger = SDL_GiveFinger(-1, event.tfinger.touchId, event.tfinger.fingerId, event.type==SDL_FINGERUP);
+ 				IN_MouseMove(thefinger, true, event.tfinger.x * vid.pixelwidth, event.tfinger.y * vid.pixelheight, 0, event.tfinger.pressure);
+@@ -1330,6 +1334,10 @@ void Sys_SendKeyEvents(void)
+ 			}
+ 			break;
+ 		case SDL_FINGERMOTION:
++#ifdef __APPLE__
++			if (SDL_GetTouchDeviceType(event.tfinger.touchId) != SDL_TOUCH_DEVICE_DIRECT)
++				break;	//fingers on a trackpad. they also move the mouse, so aren't touches on the screen.
++#endif
+ 			{
+ 				uint32_t thefinger = SDL_GiveFinger(-1, event.tfinger.touchId, event.tfinger.fingerId, false);
+ 				IN_MouseMove(thefinger, true, event.tfinger.x * vid.pixelwidth, event.tfinger.y * vid.pixelheight, 0, event.tfinger.pressure);
+@@ -1348,7 +1356,17 @@ void Sys_SendKeyEvents(void)
+ 				break;	//ignore legacy touch events.
+ #endif
+ 			if (!mouseactive)
++			{
++#ifdef __APPLE__
++				//sdl gives the position in points, but we need pixels. these differ on retina displays.
++				int ww = 0, wh = 0;
++				SDL_GetWindowSize(sdlwindow, &ww, &wh);
++				if (ww > 0 && wh > 0)
++					IN_MouseMove(event.motion.which, true, (float)event.motion.x * vid.pixelwidth / ww, (float)event.motion.y * vid.pixelheight / wh, 0, 0);
++				else
++#endif
+ 				IN_MouseMove(event.motion.which, true, event.motion.x, event.motion.y, 0, 0);
++			}
+ 			else
+ 				IN_MouseMove(event.motion.which, false, event.motion.xrel, event.motion.yrel, 0, 0);
+ 			break;
+diff --git a/engine/client/m_download.c b/engine/client/m_download.c
+index 2d618c1b1..f65875a42 100644
+--- a/engine/client/m_download.c
++++ b/engine/client/m_download.c
+@@ -2155,12 +2155,20 @@ static int QDECL PM_EnumeratedPlugin (const char *name, qofs_t size, time_t mtim
+ 	//FIXME: should be checking whether there's a package that provides the file...
+ 
+ 
+-	f = FS_OpenVFS(name, "rb", fsroot);
+-	if (f)
++#ifdef __APPLE__
++	//a zip on the end of a library breaks its code signature, so an app's own plugins have no metadata. they do always match its engine.
++	if (fsroot == FS_BINARYPATH)
++		metainfo = Z_StrDupf("package fteplug_%s\nver \"%s\"\ncategory Plugins\ntitle \"%s\"\ngamedir \"\"\n}\n", vmname, STRINGIFY(SVNREVISION), vmname);
++	else
++#endif
+ 	{
+-		char qhash[16];
+-		metainfo = PM_GetMetaTextFromFile(f, name, qhash, sizeof(qhash));
+-		VFS_CLOSE(f);
++		f = FS_OpenVFS(name, "rb", fsroot);
++		if (f)
++		{
++			char qhash[16];
++			metainfo = PM_GetMetaTextFromFile(f, name, qhash, sizeof(qhash));
++			VFS_CLOSE(f);
++		}
+ 	}
+ 
+ 	return PM_FileInstalled_Internal(pkgname, "Plugins/", vmname, name, fsroot, DPF_PLUGIN|DPF_TRUSTED, metainfo,
+diff --git a/engine/client/r_2d.c b/engine/client/r_2d.c
+index 9b3793ce5..8ee79f0b4 100644
+--- a/engine/client/r_2d.c
++++ b/engine/client/r_2d.c
+@@ -1400,9 +1400,11 @@ void R2D_Console_Resize(void)
+ 		}
+ 		else
+ 		{
++#ifndef __APPLE__	//on retina displays this makes everything twice the size that it is on other displays.
+ 			if (vid.dpi_y)
+ 				cheight = (480 * 96) / vid.dpi_y;
+ 			else
++#endif
+ 				cheight = 480;
+ 		}
+ 	}
+diff --git a/engine/client/snd_al.c b/engine/client/snd_al.c
+index 45598721d..69c2703c6 100644
+--- a/engine/client/snd_al.c
++++ b/engine/client/snd_al.c
+@@ -1316,6 +1316,10 @@ static qboolean OpenAL_InitLibrary(void)
+ 		openallib = Sys_LoadLibrary("OpenAL32", openalfuncs);
+ 		if (!openallib)
+ 			openallib = Sys_LoadLibrary("soft_oal", openalfuncs);
++#elif defined(__APPLE__)
++		openallib = Sys_LoadLibrary("@executable_path/../Frameworks/libopenal.1.dylib", openalfuncs);
++		if (!openallib)
++			openallib = Sys_LoadLibrary("/System/Library/Frameworks/OpenAL.framework/OpenAL", openalfuncs);
+ #else
+ 		openallib = Sys_LoadLibrary("libopenal.so.1", openalfuncs);
+ 		if (!openallib)
+diff --git a/engine/client/sys_sdl.c b/engine/client/sys_sdl.c
+index fed409041..6b8e145d9 100644
+--- a/engine/client/sys_sdl.c
++++ b/engine/client/sys_sdl.c
+@@ -58,7 +58,7 @@ void Sys_RecentServer(char *command, char *target, char *title, char *desc)
+ {
+ }
+ 
+-#if defined(__linux__) || defined(BSD)
++#if defined(__linux__) || defined(BSD) || defined(__APPLE__)
+ qboolean Sys_RandomBytes(qbyte *string, int len)
+ {
+ 	qboolean res = false;
+@@ -426,17 +426,17 @@ qboolean Sys_Rename (const char *oldfname, const char *newfname)
+ 	return !rename(oldfname, newfname);
+ }
+ 
+-#if _POSIX_C_SOURCE >= 200112L
++#if _POSIX_C_SOURCE >= 200112L || defined(__APPLE__)
+ 	#include <sys/statvfs.h>
+ #endif
+ qboolean Sys_GetFreeDiskSpace(const char *path, quint64_t *freespace)
+ {
+-#if _POSIX_C_SOURCE >= 200112L
++#if _POSIX_C_SOURCE >= 200112L || defined(__APPLE__)
+ 	//posix 2001
+ 	struct statvfs inf;
+ 	if(0==statvfs(path, &inf))
+ 	{
+-		*freespace = inf.f_bsize*(quint64_t)inf.f_bavail;
++		*freespace = inf.f_frsize*(quint64_t)inf.f_bavail;
+ 		return true;
+ 	}
+ #endif
+@@ -994,7 +994,7 @@ void Sys_CloseTerminal (void)
+ 		con_stdin = NULL;
+ 	}
+ }
+-#elif defined(__unix__) && !defined(__ANDROID__)
++#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)
+ static qbyte noconinput;
+ qboolean Sys_InitTerminal(void)
+ {
+@@ -1074,6 +1074,76 @@ void Sys_MainLoop(void)
+ }
+ #endif
+ 
++#ifdef __APPLE__
++#include <sys/stat.h>
++//a folder with the game in it. the trailing slash is needed.
++static qboolean Sys_MacHasGame(const char *dir)
++{
++	char path[MAX_OSPATH];
++	Q_snprintfz(path, sizeof(path), "%smguns/default.cfg", dir);
++	return access(path, R_OK) == 0;
++}
++//Steam has no Mac version of the game to install, but its files can still be there. libraries may be on other drives.
++static qboolean Sys_MacFindSteamGame(const char *home, char *dir, size_t dirsize)
++{
++	char line[MAX_OSPATH+64];
++	char *s, *e;
++	qboolean found = false;
++	FILE *f;
++
++	Q_snprintfz(line, sizeof(line), "%s/Library/Application Support/Steam/steamapps/libraryfolders.vdf", home);
++	f = fopen(line, "rt");
++	if (!f)
++		return false;
++	while (!found && fgets(line, sizeof(line), f))
++	{	//	"path"		"/Volumes/Games/SteamLibrary"
++		s = strstr(line, "\"path\"");
++		if (!s || !(s = strchr(s+6, '\"')) || !(e = strchr(s+1, '\"')))
++			continue;
++		*e = 0;
++		Q_snprintfz(dir, dirsize, "%s/steamapps/common/Midnight Guns/", s+1);
++		found = Sys_MacHasGame(dir);
++	}
++	fclose(f);
++	return found;
++}
++//Finder starts apps with / as the working directory, so an app has to find its own way to the game data.
++static void Sys_MacAppBundle(quakeparms_t *parms)
++{
++	static char basedir[MAX_OSPATH];
++	char plugindir[MAX_OSPATH];
++	const char *home = getenv("HOME");
++	const char *contents = parms->binarydir?strstr(parms->binarydir, ".app/Contents/"):NULL;
++	const char *s;
++
++	//openssl knows no certificates of its own. these are the system's.
++	setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem", false);
++
++	if (!contents)
++		return;	//not in an app bundle. keep using the working directory.
++
++	//the folder the app is in, then Application Support, then Steam.
++	for (s = contents; s > parms->binarydir && s[-1] != '/'; s--)
++		;
++	Q_snprintfz(basedir, sizeof(basedir), "%.*s", (int)(s-parms->binarydir), parms->binarydir);
++	if (!Sys_MacHasGame(basedir) && home && *home)
++	{
++		Q_snprintfz(basedir, sizeof(basedir), "%s/Library/Application Support/MidnightGuns/", home);
++		if (!Sys_MacHasGame(basedir) && !Sys_MacFindSteamGame(home, basedir, sizeof(basedir)))
++		{	//not found. make the folder that the engine will tell the user about.
++			Q_snprintfz(basedir, sizeof(basedir), "%s/Library/Application Support/MidnightGuns/", home);
++			mkdir(basedir, 0755);
++		}
++	}
++	parms->basedir = basedir;
++
++	//plugins are code, so they're not in Resources.
++	Q_snprintfz(plugindir, sizeof(plugindir), "%.*s/Contents/PlugIns/", (int)(contents+4-parms->binarydir), parms->binarydir);
++	SDL_free((char*)parms->binarydir);
++	parms->binarydir = SDL_strdup(plugindir);	//Sys_Quit frees it.
++}
++#endif
++
+ int QDECL main(int argc, char **argv)
+ {
+ 	float time, newtime, oldtime;
+@@ -1083,6 +1153,9 @@ int QDECL main(int argc, char **argv)
+ 
+ 	parms.basedir = "./";
+ 	parms.binarydir = SDL_GetBasePath();
++#ifdef __APPLE__
++	Sys_MacAppBundle(&parms);
++#endif
+ 
+ 	parms.argc = argc;
+ 	parms.argv = (const char**)argv;
+diff --git a/engine/common/common.c b/engine/common/common.c
+index c2d2beb06..d6256597a 100644
+--- a/engine/common/common.c
++++ b/engine/common/common.c
+@@ -6338,7 +6338,6 @@ static int COM_WorkerThread(void *arg)
+ 	struct com_worker_s *thread = arg;
+ 	int group = WG_LOADER;
+ 	Sys_LockConditional(com_workercondition[group]);
+-	com_liveworkers[group]++;
+ 	for(;;)
+ 	{
+ 		while(COM_DoWork(group, true))
+@@ -6377,6 +6376,22 @@ static int COM_WorkerThread(void *arg)
+ 	COM_AddWork(WG_MAIN, COM_WorkerSync_WorkerStopped, thread, NULL, 0, group);
+ 	return 0;
+ }
++static void COM_StartWorker(int i)
++{
++	//count it as live right away instead of once it gets to run, otherwise anything that syncs with the workers before then (like when quitting) doesn't know to wait for it.
++	Sys_LockConditional(com_workercondition[WG_LOADER]);
++	com_liveworkers[WG_LOADER]++;
++	Sys_UnlockConditional(com_workercondition[WG_LOADER]);
++
++	com_worker[i].request = WR_NONE;
++	com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++	if (!com_worker[i].thread)
++	{
++		Sys_LockConditional(com_workercondition[WG_LOADER]);
++		com_liveworkers[WG_LOADER]--;
++		Sys_UnlockConditional(com_workercondition[WG_LOADER]);
++	}
++}
+ static void Sys_ErrorThread(void *ctx, void *data, size_t a, size_t b)
+ {
+ 	if (ctx)
+@@ -6490,8 +6505,7 @@ void COM_WorkerUnlock(void)
+ 		//lower thread indexes need to be (re)created
+ 		if (!com_worker[i].thread)
+ 		{
+-			com_worker[i].request = WR_NONE;
+-			com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++			COM_StartWorker(i);
+ 			if (com_worker[i].thread)
+ 				restarted = true;
+ 		}
+@@ -6699,8 +6713,7 @@ static void QDECL COM_WorkerCount_Change(cvar_t *var, char *oldvalue)
+ 			//lower thread indexes need to be created
+ 			if (!com_worker[i].thread)
+ 			{
+-				com_worker[i].request = WR_NONE;
+-				com_worker[i].thread = Sys_CreateThread(va("loadworker_%i", i), COM_WorkerThread, &com_worker[i], 0, 256*1024);
++				COM_StartWorker(i);
+ 			}
+ 		}
+ 	}
+diff --git a/engine/gl/gl_shader.c b/engine/gl/gl_shader.c
+index 00e13428c..8c8712ea2 100644
+--- a/engine/gl/gl_shader.c
++++ b/engine/gl/gl_shader.c
+@@ -8596,7 +8596,7 @@ void R_RemapShader(const char *sourcename, const char *destname, float timeoffse
+ 					n = Hash_Get(&shader_active_hash, cleandstname);
+ 
+ 					// if one of our shaders is made for lightmaps, check through the rest until we find one more suitable
+-					if ((n->usageflags ^ o->usageflags) & SUF_LIGHTMAP)
++					if (n && ((n->usageflags ^ o->usageflags) & SUF_LIGHTMAP))
+ 					{
+ 						shader_t *n_f = n;
+ 						while (n)
+diff --git a/engine/gl/gl_vidcommon.c b/engine/gl/gl_vidcommon.c
+index e5151d4ad..eb8d5ea93 100644
+--- a/engine/gl/gl_vidcommon.c
++++ b/engine/gl/gl_vidcommon.c
+@@ -2283,6 +2283,141 @@ static qboolean GLSlang_GenerateIncludes(struct glslparts_s *glsl, const char *s
+ 	return true;
+ }
+ 
++#ifdef __APPLE__
++#include <ctype.h>
++//apple's glsl compiler enforces rules that other drivers are lax about, and shaders come to depend on that.
++
++static const char *GLSlang_Apple_Ident(const char *s, const char *end, char *out, size_t outsize)
++{	//reads the identifier at s, returning the end of it.
++	size_t l = 0;
++	while (s < end && (isalnum((unsigned char)*s) || *s == '_'))
++	{
++		if (l < outsize-1)
++			out[l++] = *s;
++		s++;
++	}
++	out[l] = 0;
++	return s;
++}
++static const char *GLSlang_Apple_Directive(const char *s, const char *end, char *out, size_t outsize)
++{	//if there's a preprocessor directive on this line, returns what follows its name.
++	while (s < end && (*s == ' ' || *s == '\t'))
++		s++;
++	if (s == end || *s != '#')
++		return NULL;
++	for (s++; s < end && (*s == ' ' || *s == '\t'); s++)
++		;
++	s = GLSlang_Apple_Ident(s, end, out, outsize);
++	while (s < end && (*s == ' ' || *s == '\t'))
++		s++;
++	return s;
++}
++//is this name defined, or tested for being defined, anywhere?
++static qboolean GLSlang_Apple_IsDefined(struct glslparts_s *glsl, const char *name)
++{
++	int i;
++	char word[64];
++	for (i = 0; i < glsl->strings; i++)
++	{
++		const char *s = glsl->str[i], *end = s + glsl->len[i], *eol, *a;
++		for (; s < end; s = eol+1)
++		{
++			eol = memchr(s, '\n', end-s);
++			if (!eol)
++				eol = end;
++			a = GLSlang_Apple_Directive(s, eol, word, sizeof(word));
++			if (!a)
++				continue;
++			if (!strcmp(word, "define") || !strcmp(word, "ifdef") || !strcmp(word, "ifndef"))
++			{
++				GLSlang_Apple_Ident(a, eol, word, sizeof(word));
++				if (!strcmp(word, name))
++					return true;
++			}
++			else if (!strcmp(word, "if") || !strcmp(word, "elif"))
++			{
++				qboolean def = false;
++				while (a < eol && !(a[0] == '/' && a+1 < eol && a[1] == '/'))
++				{
++					if (isalpha((unsigned char)*a) || *a == '_')
++					{
++						a = GLSlang_Apple_Ident(a, eol, word, sizeof(word));
++						if (def && !strcmp(word, name))
++							return true;
++						def = !strcmp(word, "defined");
++					}
++					else if (isdigit((unsigned char)*a))
++						a = GLSlang_Apple_Ident(a, eol, word, sizeof(word)), def = false;
++					else
++						a++;
++				}
++			}
++		}
++	}
++	return false;
++}
++//undefined names in an #if are an error instead of being 0. define them as 0.
++static void GLSlang_Apple_DefineUndefined(struct glslparts_s *glsl, char *out, size_t outsize)
++{
++	int i;
++	char word[64];
++	*out = 0;
++	for (i = 0; i < glsl->strings; i++)
++	{
++		const char *s = glsl->str[i], *end = s + glsl->len[i], *eol, *a;
++		for (; s < end; s = eol+1)
++		{
++			eol = memchr(s, '\n', end-s);
++			if (!eol)
++				eol = end;
++			a = GLSlang_Apple_Directive(s, eol, word, sizeof(word));
++			if (!a || (strcmp(word, "if") && strcmp(word, "elif")))
++				continue;
++			while (a < eol && !(a[0] == '/' && a+1 < eol && a[1] == '/'))
++			{
++				if (isalpha((unsigned char)*a) || *a == '_')
++				{
++					a = GLSlang_Apple_Ident(a, eol, word, sizeof(word));
++					if (!strcmp(word, "defined") || !strncmp(word, "GL_", 3) || !strncmp(word, "__", 2))
++						continue;
++					if (!strstr(out, va("#define %s 0\n", word)) && !GLSlang_Apple_IsDefined(glsl, word))
++						Q_strncatz(out, va("#define %s 0\n", word), outsize);
++				}
++				else if (isdigit((unsigned char)*a))
++					a = GLSlang_Apple_Ident(a, eol, word, sizeof(word));
++				else
++					a++;
++			}
++		}
++	}
++}
++
++//set to code that zeros varyings, while recreating a vertex (or tessellation evaluation) shader that forgot some.
++static const char *glslang_apple_zerovaryings;
++//varyings that the fragment shader reads but the previous shader doesn't write are an error instead of being undefined.
++static qboolean GLSlang_Apple_FindUnwritten(GLuint program, char *out, size_t outsize)
++{
++	static const char prefix[] = "Input of fragment shader '";
++	char log[8192], word[64];
++	const char *s;
++	GLint linked = true;
++
++	*out = 0;
++	qglGetProgramParameteriv_(program, GL_OBJECT_LINK_STATUS_ARB, &linked);
++	if (linked)
++		return false;
++	*log = 0;
++	qglGetProgramInfoLog_(program, sizeof(log), NULL, log);
++	for (s = log; (s = strstr(s, prefix)); )
++	{
++		s = GLSlang_Apple_Ident(s+strlen(prefix), log+strlen(log), word, sizeof(word));
++		if (*word && !strncmp(s, "' not written", 13))
++			Q_strncatz(out, va("fte_zero(%s);", word), outsize);
++	}
++	return !!*out;
++}
++#endif
++
+ // glslang helper api function definitions
+ // type should be GL_FRAGMENT_SHADER_ARB or GL_VERTEX_SHADER_ARB
+ //doesn't check to see if it was okay. use FinishShader for that.
+@@ -2292,6 +2427,11 @@ static GLuint GLSlang_CreateShader (program_t *prog, const char *name, int ver,
+ 	int i;
+ 	struct glslparts_s glsl;
+ 	char verline[64];
++#ifdef __APPLE__
++	int appledefs;
++	char appledefines[2048];
++	char applemain[2048];
++#endif
+ 
+ 	glsl.strings = 0;
+ 	glsl.error = NULL;
+@@ -2299,6 +2439,12 @@ static GLuint GLSlang_CreateShader (program_t *prog, const char *name, int ver,
+ 	if (!shadersource)
+ 		return 0;
+ 
++#ifdef __APPLE__
++	//apple's core contexts have nothing older than 140. use the first with layout(location) for outputs, which 150 lacks.
++	if (gl_config_nofixedfunc && !gl_config_gles && ver < 330)
++		ver = 330;
++#endif
++
+ 	if (ver)
+ 	{
+ 		/*required version not supported, don't even try*/
+@@ -2354,6 +2500,11 @@ static GLuint GLSlang_CreateShader (program_t *prog, const char *name, int ver,
+ 	while(*precompilerconstants)
+ 		GLSlang_GenerateInternal(&glsl, *precompilerconstants++);
+ 
++#ifdef __APPLE__
++	appledefs = glsl.strings;
++	GLSlang_GenerateInternal(&glsl, "");	//filled in later.
++#endif
++
+ 	GLSlang_GenerateInternal(&glsl, "#define ENGINE_"DISTRIBUTION"\n");
+ 	if (ver < 120)
+ 		GLSlang_GenerateInternal(&glsl, "#define PACKEDBONES\n");
+@@ -2476,6 +2627,8 @@ static GLuint GLSlang_CreateShader (program_t *prog, const char *name, int ver,
+ 			"#endif\n"
+ 			"#define varying out\n"
+ 		);
++		if (ver >= 130)	//as for fragment shaders.
++			GLSlang_GenerateInternal(&glsl, "#define texture2D texture\n#define textureCube texture\n");
+ 		break;
+ 	case GL_VERTEX_SHADER_ARB:
+ 		GLSlang_GenerateInternal(&glsl, "#define VERTEX_SHADER\n");
+@@ -2545,8 +2698,31 @@ static GLuint GLSlang_CreateShader (program_t *prog, const char *name, int ver,
+ 		break;
+ 	}
+ 
++#ifdef __APPLE__
++	if (shadertype != GL_FRAGMENT_SHADER_ARB && glslang_apple_zerovaryings)
++		GLSlang_GenerateInternal(&glsl, "#define main fte_main\n");
++#endif
++
+ 	GLSlang_GenerateIncludes(&glsl, shadersource, name, 1);
+ 
++#ifdef __APPLE__
++	if (shadertype != GL_FRAGMENT_SHADER_ARB && glslang_apple_zerovaryings)
++	{
++		Q_snprintfz(applemain, sizeof(applemain),
++			"\n#undef main\n"
++			"void fte_zero(out float v) {v=0.0;}\n"
++			"void fte_zero(out vec2 v) {v=vec2(0.0);}\n"
++			"void fte_zero(out vec3 v) {v=vec3(0.0);}\n"
++			"void fte_zero(out vec4 v) {v=vec4(0.0);}\n"
++			"void fte_zero(out mat3 v) {v=mat3(0.0);}\n"
++			"void main() {%s fte_main();}\n", glslang_apple_zerovaryings);
++		GLSlang_GenerateInternal(&glsl, applemain);
++	}
++	GLSlang_Apple_DefineUndefined(&glsl, appledefines, sizeof(appledefines));
++	glsl.str[appledefs] = appledefines;
++	glsl.len[appledefs] = strlen(appledefines);
++#endif
++
+ 	shader = qglCreateShaderObjectARB(shadertype);
+ 
+ 	if (developer.ival)
+@@ -2842,7 +3018,31 @@ union programhandle_u GLSlang_CreateProgram(program_t *prog, const char *name, i
+ 	if (!vs || !fs)
+ 		ret.glsl.handle = 0;
+ 	else
++	{
+ 		ret.glsl.handle = GLSlang_CreateProgramObject(prog, name, vs, cs, es, gs, fs);
++#ifdef __APPLE__
++		if (!gs)
++		{
++			char zero[1024];
++			qboolean shh = true;
++			if (GLSlang_Apple_FindUnwritten(ret.glsl.handle, zero, sizeof(zero)))
++			{
++				GLuint fixed, *stage = es?&es:&vs;
++				GLenum type = es?GL_TESS_EVALUATION_SHADER_ARB:GL_VERTEX_SHADER_ARB;
++				glslang_apple_zerovaryings = zero;
++				fixed = GLSlang_FinishShader(GLSlang_CreateShader(prog, name, ver, precompilerconstants, es?eval:vert, type, true), name, type, &shh);
++				glslang_apple_zerovaryings = NULL;
++				if (fixed)
++				{
++					qglDeleteProgramObject_(ret.glsl.handle);
++					qglDeleteShaderObject_(*stage);
++					*stage = fixed;
++					ret.glsl.handle = GLSlang_CreateProgramObject(prog, name, vs, cs, es, gs, fs);
++				}
++			}
++		}
++#endif
++	}
+ 	//delete ignores 0s.
+ 	if (vs) qglDeleteShaderObject_(vs);
+ 	if (gs) qglDeleteShaderObject_(gs);
+diff --git a/engine/gl/gl_vidsdl.c b/engine/gl/gl_vidsdl.c
+index 977d06792..fc3cc07a9 100644
+--- a/engine/gl/gl_vidsdl.c
++++ b/engine/gl/gl_vidsdl.c
+@@ -386,6 +386,17 @@ static qboolean SDLVID_Init (rendererstate_t *info, unsigned char *palette, r_qr
+ 				(vid_gl_context_forwardcompatible.ival?SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG:0) |
+ 				0);
+ 
++#ifdef __APPLE__
++		//the default (and only 'compatibility') context is 2.1, too old for the game's shaders. set vid_gl_context_version to 2.1 to get it anyway.
++		if (!*vid_gl_context_version.string && !vid_gl_context_es.ival)
++		{
++			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
++			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
++			SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, (vid_gl_context_debug.ival?SDL_GL_CONTEXT_DEBUG_FLAG:0) | SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
++			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++		}
++		else
++#endif
+ 		if (vid_gl_context_es.ival)
+ 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+ 		else if (vid_gl_context_compatibility.ival)
+diff --git a/engine/qclib/execloop.h b/engine/qclib/execloop.h
+index 6821bb00e..5b458d090 100644
+--- a/engine/qclib/execloop.h
++++ b/engine/qclib/execloop.h
+@@ -877,6 +877,7 @@ reeval:
+ 	case OP_CALL1:
+ 	case OP_CALL0:
+ 		{
++			int callerprogs;	//callprogs won't survive a builtin that runs more qc, like externcall.
+ 			int newpr;
+ 			unsigned int fnum;
+ 			RUNAWAYCHECK();
+@@ -890,7 +891,7 @@ reeval:
+ 
+ 			glob = NULL;	//try to derestrict it.
+ 
+-			progfuncs->funcs.callprogs=prinst.pr_typecurrent;			//so we can revert to the right caller.
++			progfuncs->funcs.callprogs=callerprogs=prinst.pr_typecurrent;			//so we can revert to the right caller.
+ 			newpr = (fnum & 0xff000000)>>24;	//this is the progs index of the callee
+ 			fnum &= ~0xff000000;				//the callee's function index.
+ 
+@@ -898,7 +899,7 @@ reeval:
+ 			errorif (!PR_SwitchProgsParms(progfuncs, newpr) || !fnum || fnum > pr_progs->numfunctions)
+ 			{
+ 				char *msg = fnum?"OP_CALL references invalid function in %s\n":"NULL function from qc (inside %s).\n";
+-				PR_SwitchProgsParms(progfuncs, progfuncs->funcs.callprogs);
++				PR_SwitchProgsParms(progfuncs, callerprogs);
+ 
+ 				glob = pr_globals;
+ 				if (!progfuncs->funcs.debug_trace)
+@@ -938,12 +939,12 @@ reeval:
+ 				}
+ 				else
+ 					PR_RunError (&progfuncs->funcs, "Bad builtin call number - %i", -newf->first_statement);
+-				PR_SwitchProgsParms(progfuncs, (progsnum_t)progfuncs->funcs.callprogs);
++				PR_SwitchProgsParms(progfuncs, (progsnum_t)callerprogs);
+ 
+ 				//decide weather non debugger wants to start debugging.
+ 				return prinst.pr_xstatement;
+ 			}
+-			s = PR_EnterFunction (progfuncs, newf, progfuncs->funcs.callprogs);
++			s = PR_EnterFunction (progfuncs, newf, callerprogs);
+ 			st = &pr_statements[s];
+ 		}
+ 		
+diff --git a/engine/server/pr_cmds.c b/engine/server/pr_cmds.c
+index 228ed7c4e..faa9cd22e 100644
+--- a/engine/server/pr_cmds.c
++++ b/engine/server/pr_cmds.c
+@@ -1549,7 +1549,7 @@ void QCLibTest(void)
+ */
+ typedef char char32[32];
+ static char32 sv_addonname[MAXADDONS];
+-static qboolean SSQC_GameCommand_f(const char *command);
++static void SSQC_GameCommand_f(void);
+ void PR_Init(void)
+ {
+ 	int i;
+@@ -2600,7 +2600,7 @@ qboolean PR_ConsoleCmd(const char *command)
+ 	return false;
+ }
+ 
+-static qboolean SSQC_GameCommand_f(const char *command)
++static void SSQC_GameCommand_f(void)
+ {
+ 	void *pr_globals;
+ 	if (!svprogfuncs || !gfuncs.ConsoleCmd)

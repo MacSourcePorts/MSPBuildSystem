@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "FTEQW-*.dmg",
+        "sourcePortStub": "fteqw",
+        "buildType": 1
+    }
+]

@@ -1,0 +1,111 @@
+diff --git a/src/platform/data_setup.c b/src/platform/data_setup.c
+index 157384d..b6f01fd 100644
+--- a/src/platform/data_setup.c
++++ b/src/platform/data_setup.c
+@@ -24,6 +24,9 @@
+ #define S_ISREG(m) (((m) & _S_IFREG) != 0)
+ #endif
+ #else
++#ifdef __APPLE__
++#include <fts.h>
++#endif
+ #include <dirent.h>
+ #include <limits.h>
+ #include <unistd.h>
+@@ -313,7 +316,11 @@ int platform_save_data_dir(const char *dir)
+ #else
+ static int get_config_file_path(char *out, size_t out_size)
+ {
++#ifdef __APPLE__
++    char *pref = SDL_GetPrefPath("", "DeathRally");
++#else
+     char *pref = SDL_GetPrefPath("OpenDeathRally", "OpenDeathRally");
++#endif
+     if (pref) {
+         snprintf(out, out_size, "%sdata_path.cfg", pref);
+         SDL_free(pref);
+@@ -1312,8 +1319,13 @@ static int run_data_setup_screen(const char *initial_path, const char *initial_n
+         } else {
+             ui_text(56, 72, "Select your original Death Rally (US or EU) data folder.",
+                     DOS_BLACK, 1, 0);
++#ifdef __APPLE__
++            ui_text(56, 88, "Or copy it to ~/Library/Application Support/DeathRally.",
++                    DOS_DGRAY, 1, 0);
++#else
+             ui_text(56, 88, "Choose a folder below, drag & drop it here, or pass --data.",
+                     DOS_DGRAY, 1, 0);
++#endif
+         }
+ 
+         /* Sunken DOS terminal path field */
+@@ -1498,6 +1510,43 @@ static int run_data_setup_screen(const char *initial_path, const char *initial_n
+ }
+ #endif /* !FIXED_CONSOLE_DATA_DIR */
+ 
++#ifdef __APPLE__
++/* The game files can be copied to ~/Library/Application Support/DeathRally or any
++ * folder in it, so a whole Steam installation can be copied there. */
++static int find_app_support_data_dir(char *out, size_t out_size)
++{
++    char start[1024];
++    char *pref = SDL_GetPrefPath("", "DeathRally"); /* creates it */
++    char *paths[] = { start, NULL };
++    FTS *fts;
++    FTSENT *e;
++    int found = 0;
++
++    if (!pref)
++        return 0;
++    snprintf(start, sizeof(start), "%s", pref);
++    SDL_free(pref);
++    strip_trailing_slashes(start);
++
++    fts = fts_open(paths, FTS_LOGICAL | FTS_NOCHDIR, NULL);
++    if (!fts)
++        return 0;
++    while (!found && (e = fts_read(fts)) != NULL) {
++        if (e->fts_info != FTS_D)
++            continue;
++        if (e->fts_level > 8) {
++            fts_set(fts, e, FTS_SKIP);
++        } else if (strlen(e->fts_path) < out_size &&
++                   platform_validate_data_dir(e->fts_path, NULL, 0)) {
++            snprintf(out, out_size, "%s", e->fts_path);
++            found = 1;
++        }
++    }
++    fts_close(fts);
++    return found;
++}
++#endif
++
+ int platform_ensure_data_dir(const char *cli_data_dir)
+ {
+     char err[256];
+@@ -1554,10 +1603,26 @@ int platform_ensure_data_dir(const char *cli_data_dir)
+             platform_set_data_dir(candidate);
+             return 1;
+         }
++#ifdef __APPLE__
++        {
++            char support[1024];
++            if (find_app_support_data_dir(support, sizeof(support))) {
++                platform_set_data_dir(support);
++                return 1;
++            }
++        }
++#endif
+         snprintf(notice, sizeof(notice), "Saved game folder is no longer valid: %s", err);
+         return run_data_setup_screen(candidate, notice);
+     }
+ 
++#ifdef __APPLE__
++    if (find_app_support_data_dir(candidate, sizeof(candidate))) {
++        platform_set_data_dir(candidate);
++        return 1;
++    }
++#endif
++
+     /* Silent convenience: if launched directly inside a valid Death Rally folder, use it. */
+     if (platform_validate_data_dir(".", err, sizeof(err))) {
+         char abs_p[1024];

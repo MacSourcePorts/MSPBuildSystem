@@ -24,3 +24,4 @@ common/publish_config.json
 /pingus/download-cache
 buildbot/buildmaster/state.sqlite-*
 /d2decomped/download-cache
+/midnight-guns/download-cache
