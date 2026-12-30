@@ -67,12 +67,17 @@ cmake -S . -B build-msp \
 	-DFTE_PLUG_BULLET=OFF -DFTE_PLUG_ODE=OFF -DFTE_PLUG_FFMPEG=OFF \
 	-DFTE_PLUG_OPENXR=OFF -DFTE_PLUG_CEF=OFF -DFTE_PLUG_XMPP=OFF \
 	"-DFTE_LIB_DEFINES=OPUS_STATIC;SPEEX_STATIC;LIBVORBISFILE_STATIC;FREETYPE_STATIC;ENABLEPLUGINSBYDEFAULT" \
-	"-DFTE_LIBS=${LIB}/libopus.dylib;${LIB}/libspeex.a;${LIB}/libspeexdsp.a;${LIB}/libvorbisfile.dylib;${LIB}/libvorbis.dylib;${LIB}/libogg.dylib" || exit 1
+	"-DFTE_LIBS=${LIB}/libopus.dylib;${LIB}/libspeex.dylib;${LIB}/libspeexdsp.dylib;${LIB}/libvorbisfile.dylib;${LIB}/libvorbis.dylib;${LIB}/libogg.dylib" || exit 1
 
 # ezhud: ezQuake HUDs. qi: Quaddicted's map database. openssl: HTTPS.
 # quake3, hl2, cod, models: other games' code and file formats. irc: chat.
 PLUGINS="ezhud qi openssl quake3 hl2 cod models irc"
 cmake --build build-msp --parallel $NCPU --target fteqw $(printf 'plug_%s ' ${PLUGINS}) || exit 1
+
+# libspeexdsp gives its full path in /usr/local as its name. (The static
+# libraries won't do: the mini's were made with GNU ar, which Apple's linker
+# can't read.)
+install_name_tool -change ${LIB}/libspeexdsp.1.dylib @rpath/libspeexdsp.1.dylib build-msp/fteqw || exit 1
 
 # Quake II's game code is a native library, which FTEQW doesn't come with. Use
 # Yamagi Quake II's, for the game and its two mission packs. The engine finds
@@ -118,6 +123,7 @@ cd ${BUILT_PRODUCTS_DIR}
 "../../MSPBuildSystem/common/copy_dependencies.sh" ${EXECUTABLE_FOLDER_PATH}/fteqw-engine ${FRAMEWORKS_FOLDER_PATH}
 "../../MSPBuildSystem/common/copy_dependencies.sh" ${PLUGINS_FOLDER_PATH}/fteplug_openssl.so ${FRAMEWORKS_FOLDER_PATH}
 cp -L /usr/local/lib/libopenal.1.dylib /usr/local/lib/libMoltenVK.dylib ${FRAMEWORKS_FOLDER_PATH}/ || exit 1
+install_name_tool -id @rpath/libspeexdsp.1.dylib "${FRAMEWORKS_FOLDER_PATH}/libspeexdsp.1.dylib" || exit 1
 cd ..
 
 # sign and notarize
