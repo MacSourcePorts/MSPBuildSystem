@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "hode-*.dmg",
+        "sourcePortStub": "hode",
+        "buildType": 1
+    }
+]

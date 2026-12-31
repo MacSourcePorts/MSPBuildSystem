@@ -1,0 +1,888 @@
+diff --git a/Makefile b/Makefile
+index b59f788..4e254b7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -13,6 +13,10 @@ SRCS = andy.cpp benchmark.cpp fileio.cpp fs_installer.cpp fs_posix.cpp game.cpp
+ 
+ SCALERS := scaler_xbr.cpp
+ 
++ifeq ($(shell uname),Darwin)
++SRCS := $(filter-out fs_installer.cpp fs_posix.cpp,$(SRCS)) fs_macos.cpp
++endif
++
+ OBJS = $(SRCS:.cpp=.o) $(SCALERS:.cpp=.o)
+ DEPS = $(SRCS:.cpp=.d) $(SCALERS:.cpp=.d)
+ 
+diff --git a/fs.h b/fs.h
+index 79cf12e..6ddfdc0 100644
+--- a/fs.h
++++ b/fs.h
+@@ -14,6 +14,7 @@ struct FileSystem {
+ };
+ 
+ struct FileSystem *FileSystem_Android_create(const char *dataPath, const char *savePath);
++struct FileSystem *FileSystem_macOS_create(const char *dataPath, const char *savePath);
+ struct FileSystem *FileSystem_POSIX_create(const char *dataPath, const char *savePath);
+ struct FileSystem *FileSystem_ZipInstaller_create(const char *dataPath, const char *savePath);
+ 
+diff --git a/fs_macos.cpp b/fs_macos.cpp
+new file mode 100644
+index 0000000..dcb44fd
+--- /dev/null
++++ b/fs_macos.cpp
+@@ -0,0 +1,437 @@
++/*
++ * macOS filesystem: finds the game in a folder and its subfolders, as
++ *
++ * - the game files themselves,
++ * - the installer of the CD-ROM and of the web demos, a self-extracting zip,
++ * - an image of the CD-ROM (.iso, or raw .bin/.img), which has the videos and
++ *   that installer.
++ *
++ * These can be mixed (e.g. an installed game and HOD.PAF in a disc image). The
++ * first ones in the list above are preferred.
++ */
++
++#include <dirent.h>
++#include <fcntl.h>
++#include <sys/param.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <zlib.h>
++#include "fs.h"
++#include "util.h"
++
++static bool endsWith(const char *path, const char *suffix) {
++	const int offset = (int)strlen(path) - (int)strlen(suffix);
++	return offset >= 0 && strcasecmp(path + offset, suffix) == 0;
++}
++
++static bool hasSuffix(const char *path, const char *const *suffixes) {
++	for (int i = 0; suffixes[i]; ++i) {
++		if (endsWith(path, suffixes[i])) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static const char *const _gameSuffixes[] = {
++	"hod.dem",
++	"setup.dat",
++	"setup.dax",
++	".paf",
++	"_hod.lvl",
++	"_hod.sss",
++	"_hod.mst",
++	0
++};
++
++static const char *const _installerSuffixes[] = { ".exe", 0 };
++
++static const char *const _imageSuffixes[] = { ".iso", ".bin", ".img", ".cdr", 0 };
++
++// Bytes of a file, or of a file inside a disc image
++struct ByteRange {
++	enum {
++		kSectorDataSize = 2048
++	};
++
++	int fd;
++	int sectorSize; // 0 if this is not in a disc image
++	int sectorHeaderSize;
++	uint32_t sector;
++	int64_t size;
++
++	bool read(int64_t offset, void *dst, int count) const {
++		if (offset < 0 || count < 0 || offset + count > size) {
++			return false;
++		}
++		if (sectorSize == 0) {
++			return pread(fd, dst, count, offset) == count;
++		}
++		uint8_t *p = (uint8_t *)dst;
++		while (count > 0) {
++			const int sectorOffset = offset % kSectorDataSize;
++			const int len = MIN<int>(count, kSectorDataSize - sectorOffset);
++			const off_t pos = (sector + offset / kSectorDataSize) * (off_t)sectorSize + sectorHeaderSize + sectorOffset;
++			if (pread(fd, p, len, pos) != len) {
++				return false;
++			}
++			p += len;
++			offset += len;
++			count -= len;
++		}
++		return true;
++	}
++};
++
++struct Asset {
++	char *name; // without the path
++	ByteRange range;
++	bool zipped;
++	uint32_t zipHeaderOffset;
++	uint32_t zipCompressedSize;
++	uint32_t zipSize;
++};
++
++// State of an opened file, either read as needed or from memory
++struct AssetFile {
++	ByteRange range;
++	uint8_t *buffer;
++	int64_t size, offset;
++
++	static int read(void *cookie, char *buf, int count) {
++		AssetFile *f = (AssetFile *)cookie;
++		const int len = (int)MIN<int64_t>(count, MAX<int64_t>(f->size - f->offset, 0));
++		if (len > 0) {
++			if (f->buffer) {
++				memcpy(buf, f->buffer + f->offset, len);
++			} else if (!f->range.read(f->offset, buf, len)) {
++				return -1;
++			}
++			f->offset += len;
++		}
++		return len;
++	}
++	static fpos_t seek(void *cookie, fpos_t offset, int whence) {
++		AssetFile *f = (AssetFile *)cookie;
++		if (whence == SEEK_CUR) {
++			offset += f->offset;
++		} else if (whence == SEEK_END) {
++			offset += f->size;
++		}
++		if (offset < 0) {
++			return -1;
++		}
++		f->offset = offset;
++		return offset;
++	}
++	static int close(void *cookie) {
++		AssetFile *f = (AssetFile *)cookie;
++		free(f->buffer);
++		free(f);
++		return 0;
++	}
++};
++
++struct FileSystem_macOS: FileSystem {
++	enum {
++		kMaxDepth = 8,
++		kMaxIsoDirectorySize = 1 << 20,
++		kMaxZipEntrySize = 1 << 28
++	};
++
++	const char *_savePath;
++	Asset *_assets;
++	int _assetsCount;
++	int *_fds;
++	int _fdsCount;
++	char **_paths;
++	int _pathsCount;
++
++	FileSystem_macOS(const char *dataPath, const char *savePath)
++		: _savePath(savePath), _assets(0), _assetsCount(0), _fds(0), _fdsCount(0), _paths(0), _pathsCount(0) {
++		listFiles(dataPath, 0);
++		for (int i = 0; i < _pathsCount; ++i) {
++			if (hasSuffix(_paths[i], _gameSuffixes)) {
++				ByteRange range;
++				if (openRange(_paths[i], &range)) {
++					addAsset(_paths[i], range);
++				}
++			}
++		}
++		for (int i = 0; i < _pathsCount; ++i) {
++			if (hasSuffix(_paths[i], _installerSuffixes)) {
++				ByteRange range;
++				if (openRange(_paths[i], &range)) {
++					addInstaller(range);
++				}
++			}
++		}
++		for (int i = 0; i < _pathsCount; ++i) {
++			if (hasSuffix(_paths[i], _imageSuffixes)) {
++				ByteRange range;
++				if (openRange(_paths[i], &range)) {
++					addDiscImage(range.fd);
++				}
++			}
++		}
++	}
++
++	virtual ~FileSystem_macOS() {
++		for (int i = 0; i < _assetsCount; ++i) {
++			free(_assets[i].name);
++		}
++		free(_assets);
++		for (int i = 0; i < _fdsCount; ++i) {
++			close(_fds[i]);
++		}
++		free(_fds);
++		for (int i = 0; i < _pathsCount; ++i) {
++			free(_paths[i]);
++		}
++		free(_paths);
++	}
++
++	virtual FILE *openAssetFile(const char *name) {
++		const Asset *asset = 0;
++		for (int i = 0; i < _assetsCount && !asset; ++i) {
++			if (strcasecmp(_assets[i].name, name) == 0) {
++				asset = &_assets[i];
++			}
++		}
++		if (!asset) {
++			return 0;
++		}
++		AssetFile *f = (AssetFile *)calloc(1, sizeof(AssetFile));
++		if (!f) {
++			return 0;
++		}
++		f->range = asset->range;
++		f->size = asset->range.size;
++		if (asset->zipped) {
++			f->size = asset->zipSize;
++			f->buffer = unzip(asset);
++			if (!f->buffer) {
++				free(f);
++				error("Unable to read '%s' from the game's installer, the file may be damaged", name);
++				return 0;
++			}
++		}
++		FILE *fp = funopen(f, AssetFile::read, 0, AssetFile::seek, AssetFile::close);
++		if (fp) {
++			setvbuf(fp, 0, _IOFBF, 1 << 16);
++		} else {
++			AssetFile::close(f);
++		}
++		return fp;
++	}
++
++	virtual FILE *openSaveFile(const char *filename, bool write) {
++		char path[MAXPATHLEN];
++		snprintf(path, sizeof(path), "%s/%s", _savePath, filename);
++		return fopen(path, write ? "wb" : "rb");
++	}
++
++	virtual int closeFile(FILE *fp) {
++		const int err = ferror(fp);
++		fclose(fp);
++		return err;
++	}
++
++private:
++
++	void listFiles(const char *path, int depth) {
++		struct stat st;
++		if (stat(path, &st) != 0) {
++			return;
++		}
++		if (S_ISREG(st.st_mode)) {
++			_paths = (char **)realloc(_paths, (_pathsCount + 1) * sizeof(char *));
++			_paths[_pathsCount++] = strdup(path);
++		} else if (S_ISDIR(st.st_mode) && depth < kMaxDepth) {
++			struct dirent **entries;
++			const int count = scandir(path, &entries, 0, alphasort);
++			for (int i = 0; i < count; ++i) {
++				if (entries[i]->d_name[0] != '.') {
++					char entryPath[MAXPATHLEN];
++					snprintf(entryPath, sizeof(entryPath), "%s/%s", path, entries[i]->d_name);
++					listFiles(entryPath, depth + 1);
++				}
++				free(entries[i]);
++			}
++			if (count >= 0) {
++				free(entries);
++			}
++		}
++	}
++
++	bool openRange(const char *path, ByteRange *range) {
++		const int fd = open(path, O_RDONLY | O_CLOEXEC);
++		if (fd < 0) {
++			warning("Unable to open '%s'", path);
++			return false;
++		}
++		_fds = (int *)realloc(_fds, (_fdsCount + 1) * sizeof(int));
++		_fds[_fdsCount++] = fd;
++		memset(range, 0, sizeof(ByteRange));
++		range->fd = fd;
++		range->size = lseek(fd, 0, SEEK_END);
++		return true;
++	}
++
++	Asset *addAsset(const char *path, const ByteRange &range) {
++		_assets = (Asset *)realloc(_assets, (_assetsCount + 1) * sizeof(Asset));
++		Asset *asset = &_assets[_assetsCount++];
++		memset(asset, 0, sizeof(Asset));
++		const char *name = strrchr(path, '/');
++		asset->name = strdup(name ? name + 1 : path);
++		asset->range = range;
++		debug(kDebug_FS, "addAsset '%s' size %lld", path, (long long)range.size);
++		return asset;
++	}
++
++	// the zip directory is at the end of the file, with a comment
++	bool addInstaller(const ByteRange &range) {
++		static const char *kComment = "Windows Self-Installing Executable";
++		static const int kCommentLen = 34;
++		uint8_t end[22 + kCommentLen];
++		if (!range.read(range.size - (int)sizeof(end), end, sizeof(end))) {
++			return false;
++		}
++		if (READ_LE_UINT32(end) != 0x06054B50 || memcmp(end + 22, kComment, kCommentLen) != 0) {
++			return false;
++		}
++		const int count = READ_LE_UINT16(end + 10);
++		int64_t offset = READ_LE_UINT32(end + 16);
++		for (int i = 0; i < count; ++i) {
++			uint8_t header[46];
++			if (!range.read(offset, header, sizeof(header)) || READ_LE_UINT32(header) != 0x02014B50) {
++				warning("Invalid directory in the game's installer");
++				break;
++			}
++			offset += sizeof(header);
++			const int nameLen = READ_LE_UINT16(header + 28);
++			char name[MAXPATHLEN];
++			if (nameLen < (int)sizeof(name) && range.read(offset, name, nameLen)) {
++				name[nameLen] = 0;
++				if (hasSuffix(name, _gameSuffixes)) {
++					Asset *asset = addAsset(name, range);
++					asset->zipped = true;
++					asset->zipCompressedSize = READ_LE_UINT32(header + 20);
++					asset->zipSize = READ_LE_UINT32(header + 24);
++					asset->zipHeaderOffset = READ_LE_UINT32(header + 42);
++				}
++			}
++			offset += nameLen + READ_LE_UINT16(header + 30) + READ_LE_UINT16(header + 32);
++		}
++		return true;
++	}
++
++	static uint8_t *unzip(const Asset *asset) {
++		const uint32_t compressedSize = asset->zipCompressedSize;
++		const uint32_t size = asset->zipSize;
++		uint8_t header[30];
++		if (compressedSize > kMaxZipEntrySize || size > kMaxZipEntrySize) {
++			return 0;
++		}
++		if (!asset->range.read(asset->zipHeaderOffset, header, sizeof(header)) || READ_LE_UINT32(header) != 0x04034B50) {
++			return 0;
++		}
++		const int compression = READ_LE_UINT16(header + 8);
++		const int64_t offset = (int64_t)asset->zipHeaderOffset + sizeof(header) + READ_LE_UINT16(header + 26) + READ_LE_UINT16(header + 28);
++		uint8_t *src = (uint8_t *)malloc(compressedSize + 1);
++		uint8_t *dst = (uint8_t *)malloc(size + 1);
++		bool ret = false;
++		if (src && dst && asset->range.read(offset, src, compressedSize)) {
++			if (compression == 0 && compressedSize == size) {
++				memcpy(dst, src, size);
++				ret = true;
++			} else if (compression == 8) {
++				z_stream zs;
++				memset(&zs, 0, sizeof(zs));
++				if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
++					zs.avail_in = compressedSize;
++					zs.next_in = src;
++					zs.avail_out = size;
++					zs.next_out = dst;
++					ret = inflate(&zs, Z_FINISH) == Z_STREAM_END && zs.total_out == size;
++					inflateEnd(&zs);
++				}
++			}
++		}
++		free(src);
++		if (!ret) {
++			free(dst);
++			return 0;
++		}
++		return dst;
++	}
++
++	void addDiscImage(int fd) {
++		static const struct {
++			int size;
++			int headerSize;
++		} formats[] = {
++			{ 2048,  0 },
++			{ 2352, 16 }, // mode 1
++			{ 2352, 24 }  // mode 2 form 1
++		};
++		for (size_t i = 0; i < ARRAYSIZE(formats); ++i) {
++			ByteRange range;
++			range.fd = fd;
++			range.sectorSize = formats[i].size;
++			range.sectorHeaderSize = formats[i].headerSize;
++			range.sector = 16;
++			range.size = ByteRange::kSectorDataSize;
++			uint8_t buf[ByteRange::kSectorDataSize];
++			if (range.read(0, buf, sizeof(buf)) && memcmp(buf, "\001CD001", 6) == 0) {
++				// game files of the disc first, then the ones in its installer
++				for (int pass = 0; pass < 2; ++pass) {
++					range.sector = READ_LE_UINT32(buf + 156 + 2);
++					range.size = READ_LE_UINT32(buf + 156 + 10);
++					readIsoDirectory(range, pass, 0);
++				}
++				break;
++			}
++		}
++	}
++
++	void readIsoDirectory(const ByteRange &dir, int pass, int depth) {
++		if (depth >= kMaxDepth || dir.size > kMaxIsoDirectorySize) {
++			return;
++		}
++		uint8_t buf[ByteRange::kSectorDataSize];
++		for (int64_t pos = 0; dir.read(pos, buf, sizeof(buf)); pos += sizeof(buf)) {
++			// records do not cross sectors, the end of a sector is zero-filled
++			for (int offset = 0; offset + 33 < (int)sizeof(buf) && buf[offset] != 0; offset += buf[offset]) {
++				const uint8_t *record = buf + offset;
++				const int nameLen = record[32];
++				if (offset + record[0] > (int)sizeof(buf) || 33 + nameLen > record[0]) {
++					break;
++				}
++				if (nameLen == 0 || (nameLen == 1 && record[33] <= 1)) { // '.' and '..'
++					continue;
++				}
++				char name[256];
++				snprintf(name, sizeof(name), "%.*s", nameLen, (const char *)record + 33);
++				char *version = strchr(name, ';');
++				if (version) {
++					*version = 0;
++				}
++				ByteRange range = dir;
++				range.sector = READ_LE_UINT32(record + 2);
++				range.size = READ_LE_UINT32(record + 10);
++				if (record[25] & 2) {
++					readIsoDirectory(range, pass, depth + 1);
++				} else if (pass == 0 && hasSuffix(name, _gameSuffixes)) {
++					addAsset(name, range);
++				} else if (pass == 1 && hasSuffix(name, _installerSuffixes)) {
++					addInstaller(range);
++				}
++			}
++		}
++	}
++};
++
++struct FileSystem *FileSystem_macOS_create(const char *dataPath, const char *savePath) {
++	return new FileSystem_macOS(dataPath, savePath);
++}
+diff --git a/game.h b/game.h
+index 0ced962..62b3bf1 100644
+--- a/game.h
++++ b/game.h
+@@ -127,7 +127,7 @@ struct Game {
+ 	LvlObject *_lvlObjectsList3;
+ 	uint8_t _screenPosTable[5][24 * 32];
+ 	uint8_t _screenTempMaskBuffer[24 * 32];
+-	uint8_t _screenMaskBuffer[(16 * 6) * 24 * 32]; // level screens mask : 16 horizontal screens x 6 vertical screens
++	uint8_t _screenMaskBuffer[(16 * 10) * 24 * 32]; // level screens mask : 16 horizontal screens x 6 vertical screens, the others are empty as Andy can fall below the level (bridge in isld)
+ 	int _mstAndyCurrentScreenNum;
+ 	uint8_t _shakeScreenDuration;
+ 	const uint8_t *_shakeScreenTable;
+diff --git a/hode.ini b/hode.ini
+new file mode 100644
+index 0000000..561d1e4
+--- /dev/null
++++ b/hode.ini
+@@ -0,0 +1,32 @@
++#
++# hode settings
++#
++# Remove the # in front of a line to use it.
++#
++
++[engine]
++
++# 0 is easy, 1 is normal, 2 is hard
++#difficulty=1
++
++# skip the videos
++#disable_paf=true
++
++# start the game without the menu
++#disable_menu=true
++
++[display]
++
++# start in fullscreen (Command-Return switches)
++#fullscreen=true
++
++# fill the sides of a 16:9 picture with a blurred copy of the background
++#widescreen=true
++
++# how the 256x192 picture is enlarged: xbr (smooth shapes), linear (blurry) or
++# nearest (the original pixels), and by how much: 2, 3 or 4
++#scale_algorithm=xbr
++#scale_factor=3
++
++# brighter picture if over 1
++#gamma=1.0
+diff --git a/intern.h b/intern.h
+index b7a72cf..c03c265 100644
+--- a/intern.h
++++ b/intern.h
+@@ -25,6 +25,13 @@ static const bool kByteSwapData = false; // no byteswap needed on little endian
+ #define htole16(x) __bswap16(x)
+ #define htole32(x) __bswap32(x)
+ static const bool kByteSwapData = true;
++#elif defined(__APPLE__)
++#include <libkern/OSByteOrder.h>
++#define le16toh(x) OSSwapLittleToHostInt16(x)
++#define le32toh(x) OSSwapLittleToHostInt32(x)
++#define htole16(x) OSSwapHostToLittleInt16(x)
++#define htole32(x) OSSwapHostToLittleInt32(x)
++static const bool kByteSwapData = false;
+ #else
+ #include <endian.h>
+ static const bool kByteSwapData = (__BYTE_ORDER == __BIG_ENDIAN);
+diff --git a/main.cpp b/main.cpp
+index 9e41bc6..74cf277 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -9,6 +9,10 @@
+ #include <ctype.h>
+ #include <getopt.h>
+ #include <sys/stat.h>
++#ifdef __APPLE__
++#include <sys/param.h>
++#include <unistd.h>
++#endif
+ 
+ #include "fs.h"
+ #include "game.h"
+@@ -33,6 +37,7 @@ static const char *_usage =
+ 	"  --checkpoint=NUM  Start at checkpoint NUM\n"
+ ;
+ 
++static bool _pafDisabled = false;
+ static bool _fullscreen = false;
+ static bool _widescreen = false;
+ 
+@@ -85,6 +90,7 @@ static void handleConfigIni(Game *g, const char *section, const char *name, cons
+ 	// fprintf(stdout, "config.ini: section '%s' name '%s' value '%s'\n", section, name, value);
+ 	if (strcmp(section, "engine") == 0) {
+ 		if (strcmp(name, "disable_paf") == 0) {
++			_pafDisabled = configBool(value);
+ 			if (!g->_paf->_skipCutscenes) { // .paf file not found
+ 				g->_paf->_skipCutscenes = configBool(value);
+ 			}
+@@ -160,8 +166,10 @@ static void readConfigIni(const char *filename, Game *g) {
+ 
+ static FileSystem *setupFileSystem(const char *dataPath, const char *savePath) {
+ 	FileSystem *fs = 0;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__)
+ 	fs = FileSystem_Android_create(dataPath, savePath);
++#elif defined(__APPLE__)
++	fs = FileSystem_macOS_create(dataPath, savePath);
+ #else
+ 	struct stat st;
+ 	if (stat(dataPath, &st) == 0) {
+@@ -177,6 +185,79 @@ static FileSystem *setupFileSystem(const char *dataPath, const char *savePath) {
+ 	return fs;
+ }
+ 
++#ifdef __APPLE__
++
++// The game files, settings and progress are in ~/Library/Application Support/HeartOfDarkness
++static char *setupSupportPath() {
++	char *path = SDL_GetPrefPath("", "HeartOfDarkness"); // creates it
++	if (!path) {
++		error("Unable to create the folder \"HeartOfDarkness\" in Application Support.");
++	}
++	const size_t len = strlen(path);
++	if (len > 1 && path[len - 1] == '/') {
++		path[len - 1] = 0;
++	}
++	char *supportPath = strdup(path);
++	SDL_free(path);
++	return supportPath;
++}
++
++// give the player a copy of the settings file to edit
++static void copyDefaultConfigIni(const char *dst) {
++	if (access(dst, F_OK) == 0) {
++		return;
++	}
++	char src[MAXPATHLEN];
++	char *basePath = SDL_GetBasePath();
++	snprintf(src, sizeof(src), "%s%s", basePath ? basePath : "", _configIni);
++	SDL_free(basePath);
++	FILE *in = fopen(src, "rb");
++	if (!in) {
++		return;
++	}
++	FILE *out = fopen(dst, "wb");
++	if (out) {
++		char buf[4096];
++		size_t count;
++		while ((count = fread(buf, 1, sizeof(buf), in)) > 0) {
++			fwrite(buf, 1, count, out);
++		}
++		fclose(out);
++	}
++	fclose(in);
++}
++
++static bool hasGameData(FileSystem *fs) {
++	static const char *const names[] = { "setup.dat", "setup.dax", 0 };
++	for (int i = 0; names[i]; ++i) {
++		FILE *fp = fs->openAssetFile(names[i]);
++		if (fp) {
++			fs->closeFile(fp);
++			return true;
++		}
++	}
++	return false;
++}
++
++static void showMissingDataMessage(const char *dataPath) {
++	char buf[MAXPATHLEN + 512];
++	snprintf(buf, sizeof(buf),
++		"hode needs the files of the original Heart of Darkness for Windows.\n\n"
++		"Copy an image of the game's CD-ROM (.iso, .bin or .img), or HOD.PAF and the HeartOfDarkness installer from the disc, into this folder, then open hode again:\n\n%s\n\n"
++		"The files of an installed game and the demos also work.", dataPath);
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Heart of Darkness files not found", buf, 0);
++}
++
++static void showMissingVideosMessage(const char *dataPath) {
++	char buf[MAXPATHLEN + 512];
++	snprintf(buf, sizeof(buf),
++		"The game will be played without its videos. They are in HOD.PAF, in the PAF folder of the CD-ROM. Copy that file into this folder:\n\n%s\n\n"
++		"To play without them and not see this message, set disable_paf=true in hode.ini.", dataPath);
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Heart of Darkness videos not found", buf, 0);
++}
++
++#endif
++
+ int main(int argc, char *argv[]) {
+ 	char *dataPath = 0;
+ 	char *savePath = 0;
+@@ -262,13 +343,41 @@ int main(int argc, char *argv[]) {
+ 			}
+ 		}
+ 	}
++#ifdef __APPLE__
++	char *supportPath = setupSupportPath();
++	if (!dataPath) {
++		dataPath = strdup(supportPath);
++	}
++	if (!savePath) {
++		savePath = strdup(supportPath);
++	}
++	char configPath[MAXPATHLEN];
++	snprintf(configPath, sizeof(configPath), "%s/%s", supportPath, _configIni);
++	copyDefaultConfigIni(configPath);
++	_configIni = configPath;
++	free(supportPath);
++#endif
+ 	FileSystem *fs = setupFileSystem(dataPath ? dataPath : _defaultDataPath, savePath ? savePath : _defaultSavePath);
+ 	if (!fs) {
+ 		error("Unable to find data files under '%s'", dataPath ? dataPath : _defaultDataPath);
+ 		return 0;
+ 	}
++#ifdef __APPLE__
++	if (!hasGameData(fs)) {
++		showMissingDataMessage(dataPath);
++		return 1;
++	}
++#endif
+ 	Game *g = new Game(fs, cheats);
++#ifdef __APPLE__
++	const bool videosFound = !g->_paf->_skipCutscenes;
++#endif
+ 	readConfigIni(_configIni, g);
++#ifdef __APPLE__
++	if (!videosFound && !_pafDisabled) {
++		showMissingVideosMessage(dataPath);
++	}
++#endif
+ 	if (_runBenchmark) {
+ 		g->benchmarkCpu();
+ 	}
+diff --git a/monsters.cpp b/monsters.cpp
+index 0930356..68a2a83 100644
+--- a/monsters.cpp
++++ b/monsters.cpp
+@@ -1738,7 +1738,8 @@ void Game::mstMonster1MoveTowardsGoal2(MonsterObject1 *m) {
+ 	const MstWalkBox *m34 = &_res->_mstWalkBoxData[indexWalkBox];
+ 	int bboxIndex = 0;
+ 	int var8 = _mstLut1[m->goalDirectionMask];
+-	for (int var20 = 0; var20 < 5; ++var20) {
++	// the direction can have been cleared above, _mstLut3 has nothing for that
++	for (int var20 = 0; var20 < 5 && m->goalDirectionMask != 0; ++var20) {
+ 		const uint8_t *p = _res->_mstMonsterInfos + m->m49Unk1->offsetMonsterInfo;
+ 		if (var20 != 0) {
+ 			if (p[0xE] == 0 || bboxIndex == 0) {
+diff --git a/system_sdl2.cpp b/system_sdl2.cpp
+index 667238b..a9373d6 100644
+--- a/system_sdl2.cpp
++++ b/system_sdl2.cpp
+@@ -62,6 +62,7 @@ struct System_SDL2 : System {
+ 	SDL_Texture *_widescreenTexture;
+ 	KeyMapping _keyMappings[kKeyMappingsSize];
+ 	int _keyMappingsCount;
++	bool _drawWidescreen;
+ 	AudioCallback _audioCb;
+ 	uint8_t _gammaLut[256];
+ 	SDL_GameController *_controller;
+@@ -94,6 +95,7 @@ struct System_SDL2 : System {
+ 	void addKeyMapping(int key, uint8_t mask);
+ 	void setupDefaultKeyMappings();
+ 	void updateKeys(PlayerInput *inp);
++	void presentScreen();
+ 	void prepareScaledGfx(const char *caption, bool fullscreen, bool widescreen, bool yuv);
+ };
+ 
+@@ -120,7 +122,7 @@ bool System_hasCommandLine() {
+ 
+ System_SDL2::System_SDL2() :
+ 	_offscreenLut(0),
+-	_window(0), _renderer(0), _texture(0), _backgroundTexture(0), _fmt(0), _widescreenTexture(0),
++	_window(0), _renderer(0), _texture(0), _backgroundTexture(0), _fmt(0), _widescreenTexture(0), _drawWidescreen(false),
+ 	_controller(0), _joystick(0) {
+ 	for (int i = 0; i < 256; ++i) {
+ 		_gammaLut[i] = i;
+@@ -158,6 +160,9 @@ void System_SDL2::init(const char *title, int w, int h, bool fullscreen, bool wi
+ 					break;
+ 				}
+ 			}
++			if (SDL_IsGameController(i)) {
++				continue;
++			}
+ 			_joystick = SDL_JoystickOpen(i);
+ 			if (_joystick) {
+ 				fprintf(stdout, "Using joystick '%s'\n", SDL_JoystickName(_joystick));
+@@ -448,18 +453,29 @@ void System_SDL2::updateScreen(bool drawWidescreen) {
+ 		}
+ 	}
+ 	if (!_scalerProc) {
+-		for (int i = 0; i < w * h; ++i) {
+-			dst[i] = _pal[src[i]];
++		// the pitches are not the width if the screen is shaking
++		for (int y = 0; y < h; ++y) {
++			for (int x = 0; x < w; ++x) {
++				dst[x] = _pal[src[x]];
++			}
++			dst += dstPitch;
++			src += srcPitch;
+ 		}
+ 	} else {
+ 		_scalerProc(dst, dstPitch, src, srcPitch, w, h, _pal);
+ 	}
+ 	SDL_UnlockTexture(_texture);
+ 
++	_drawWidescreen = drawWidescreen;
++	presentScreen();
++	_shakeDx = _shakeDy = 0;
++}
++
++void System_SDL2::presentScreen() {
+ 	SDL_RenderClear(_renderer);
+ 
+ 	if (_widescreenTexture) {
+-		if (drawWidescreen) {
++		if (_drawWidescreen) {
+ 			SDL_RenderCopy(_renderer, _widescreenTexture, 0, 0);
+ 		}
+ 		SDL_Rect r;
+@@ -483,7 +499,6 @@ void System_SDL2::updateScreen(bool drawWidescreen) {
+ 		SDL_RenderCopy(_renderer, _texture, 0, 0);
+ 	}
+ 	SDL_RenderPresent(_renderer);
+-	_shakeDx = _shakeDy = 0;
+ }
+ 
+ void System_SDL2::processEvents() {
+@@ -491,13 +506,25 @@ void System_SDL2::processEvents() {
+ 	pad.prevMask = pad.mask;
+ 	while (SDL_PollEvent(&ev)) {
+ 		switch (ev.type) {
++		case SDL_WINDOWEVENT:
++			// some screens are only drawn once
++			if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
++				presentScreen();
++			}
++			break;
++		case SDL_KEYDOWN:
++			if (ev.key.keysym.sym == SDLK_RETURN && (ev.key.keysym.mod & KMOD_GUI) != 0 && ev.key.repeat == 0) {
++				const bool fullscreen = (SDL_GetWindowFlags(_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
++				SDL_SetWindowFullscreen(_window, fullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
++			}
++			break;
+ 		case SDL_KEYUP:
+-			if (ev.key.keysym.sym == SDLK_s) {
++			if (ev.key.keysym.sym == SDLK_s && (ev.key.keysym.mod & KMOD_GUI) == 0) {
+ 				inp.screenshot = true;
+ 			}
+ 			break;
+ 		case SDL_JOYDEVICEADDED:
+-			if (!_joystick) {
++			if (!_joystick && !SDL_IsGameController(ev.jdevice.which)) { // not handled twice
+ 				_joystick = SDL_JoystickOpen(ev.jdevice.which);
+ 				if (_joystick) {
+ 					fprintf(stdout, "Using joystick '%s'\n", SDL_JoystickName(_joystick));
+@@ -668,7 +695,12 @@ void System_SDL2::processEvents() {
+ 					break;
+ 				case SDL_CONTROLLER_BUTTON_BACK:
+ 				case SDL_CONTROLLER_BUTTON_START:
+-					inp.quit = pressed;
++					// same as Escape, which asks before leaving the game
++					if (pressed) {
++						pad.mask |= SYS_INP_ESC;
++					} else {
++						pad.mask &= ~SYS_INP_ESC;
++					}
+ 					break;
+ 				case SDL_CONTROLLER_BUTTON_DPAD_UP:
+ 					if (pressed) {
+@@ -806,7 +838,8 @@ void System_SDL2::updateKeys(PlayerInput *inp) {
+ 	inp->prevMask = inp->mask;
+ 	inp->mask = 0;
+ 	const uint8_t *keyState = SDL_GetKeyboardState(NULL);
+-	for (int i = 0; i < _keyMappingsCount; ++i) {
++	const bool menuShortcut = (SDL_GetModState() & KMOD_GUI) != 0;
++	for (int i = 0; i < _keyMappingsCount && !menuShortcut; ++i) {
+ 		const KeyMapping *keyMap = &_keyMappings[i];
+ 		if (keyState[keyMap->keyCode]) {
+ 			inp->mask |= keyMap->mask;
+@@ -816,8 +849,6 @@ void System_SDL2::updateKeys(PlayerInput *inp) {
+ }
+ 
+ void System_SDL2::prepareScaledGfx(const char *caption, bool fullscreen, bool widescreen, bool yuv) {
+-	const int w = _screenW * _scalerMultiplier;
+-	const int h = _screenH * _scalerMultiplier;
+ 	if (_scalerMultiplier > 1) {
+ 		if (_scalerMultiplier < _scaler->factorMin) {
+ 			_scalerMultiplier = _scaler->factorMin;
+@@ -826,6 +857,8 @@ void System_SDL2::prepareScaledGfx(const char *caption, bool fullscreen, bool wi
+ 		}
+ 		_scalerProc = _scaler->scale[_scalerMultiplier - 2];
+ 	}
++	const int w = _screenW * _scalerMultiplier;
++	const int h = _screenH * _scalerMultiplier;
+ 	if (_scalerProc) {
+ 		_texW = w;
+ 		_texH = h;
+@@ -837,8 +870,17 @@ void System_SDL2::prepareScaledGfx(const char *caption, bool fullscreen, bool wi
+ 	}
+ 	const int windowW = widescreen ? h * 16 / 9 : w;
+ 	const int windowH = h;
+-	const int flags = fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE;
+-	_window = SDL_CreateWindow(caption, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, windowW, windowH, flags);
++	// largest multiple of the original size that leaves some room on the desktop
++	int scale = 1;
++	SDL_Rect bounds;
++	if (SDL_GetDisplayUsableBounds(0, &bounds) == 0) {
++		while (_screenH * (scale + 1) <= bounds.h * 9 / 10 && _screenH * (scale + 1) * windowW / windowH <= bounds.w * 9 / 10) {
++			++scale;
++		}
++	}
++	const int flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
++	_window = SDL_CreateWindow(caption, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, _screenH * scale * windowW / windowH, _screenH * scale, flags);
++	SDL_SetWindowMinimumSize(_window, _screenW, _screenH);
+ 	SDL_Surface *icon = SDL_LoadBMP(kIconBmp);
+ 	if (icon) {
+ 		SDL_SetWindowIcon(_window, icon);
