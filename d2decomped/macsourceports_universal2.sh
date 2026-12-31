@@ -7,7 +7,7 @@
 # game's files and starts the game (d2d, next to it in Contents/MacOS).
 
 # game/app specific values
-export APP_VERSION="0.19.1"
+export APP_VERSION="0.20.0"
 export PRODUCT_NAME="D2Decomp"
 export PROJECT_NAME="d2decomped"
 export PORT_NAME="D2Decomp"

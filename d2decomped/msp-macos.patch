@@ -12,10 +12,10 @@ index bed89aff7..930838715 100644
          OUTPUT_VARIABLE git_describe
          OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 diff --git a/apps/d2d/main.cpp b/apps/d2d/main.cpp
-index 5d07ce847..180774c75 100644
+index cba766fa6..4010d2f24 100644
 --- a/apps/d2d/main.cpp
 +++ b/apps/d2d/main.cpp
-@@ -2447,6 +2447,9 @@ int main(int argc, char** argv) try {
+@@ -2728,6 +2728,9 @@ int main(int argc, char** argv) try {
          std::error_code cwd_ec;
  #if defined(__vita__) || defined(__SWITCH__) || defined(__ANDROID__)
          if (cfg["data"].empty()) cfg["data"] = user_dir.string();   // the MPQs' folder there (userdir.hpp)
@@ -26,18 +26,18 @@ index 5d07ce847..180774c75 100644
          const auto found = d2d::install::resolve_data_dir(data_dir_str, env ? env : "", base ? fs::path(base) : fs::path{},
                                                            fs::current_path(cwd_ec), cfg["data"], options.direct);
 diff --git a/apps/launcher/main.cpp b/apps/launcher/main.cpp
-index 292d2d827..46ad7d703 100644
+index 3be20f1c5..a5637e101 100644
 --- a/apps/launcher/main.cpp
 +++ b/apps/launcher/main.cpp
-@@ -14,6 +14,7 @@
- #include <QCheckBox>
- #include <QComboBox>
+@@ -17,6 +17,7 @@
  #include <QCoreApplication>
+ #include <QDialog>
+ #include <QDialogButtonBox>
 +#include <QCryptographicHash>
  #include <QDir>
  #include <QFile>
  #include <QFileDialog>
-@@ -177,6 +178,9 @@ static bool copy_one(const InstallJob& job, const std::filesystem::path& out) {
+@@ -185,6 +186,9 @@ static bool copy_one(const InstallJob& job, const std::filesystem::path& out) {
  }
  
  static QString default_dest() {
@@ -47,7 +47,7 @@ index 292d2d827..46ad7d703 100644
      auto base = QStandardPaths::writableLocation(
          QStandardPaths::AppLocalDataLocation);
      if (base.isEmpty()) base = QDir::homePath();
-@@ -903,6 +907,10 @@ private:
+@@ -1054,6 +1058,10 @@ private:
          status_->setStyleSheet("color: gray;");
          QThreadPool::globalInstance()->start([this] {
              auto detected = d2d::install::detect(d2d::install::system_environment(false));
@@ -58,7 +58,7 @@ index 292d2d827..46ad7d703 100644
  #ifdef Q_OS_ANDROID
              // The app's own folder: where the copy below (or adb) puts the MPQs.
              if (auto own = d2d::install::classify(d2d::userdir::user_dir("d2d"), "app folder")) detected.push_back(std::move(*own));
-@@ -917,6 +925,10 @@ private:
+@@ -1068,6 +1076,10 @@ private:
      void onDetected(std::vector<d2d::install::Install> found) {
          installs_ = std::move(found);
          const auto is_114d = [](const auto& install) {
@@ -69,7 +69,7 @@ index 292d2d827..46ad7d703 100644
              return d2d::install::usable(install) && install.version == d2d::install::Version::v114d;
          };
          const auto current = classify_dir(path_);
-@@ -1303,12 +1315,21 @@ private:
+@@ -1454,12 +1466,21 @@ private:
          const QString url = QString::fromUtf8(d2::kPatchUrl);
          if (url.isEmpty()) return;
  
@@ -91,7 +91,7 @@ index 292d2d827..46ad7d703 100644
          auto* file = new QFile(dst, this);
          if (!file->open(QIODevice::WriteOnly)) {
              QMessageBox::warning(this, tr("Cannot write"),
-@@ -1320,6 +1341,9 @@ private:
+@@ -1471,6 +1492,9 @@ private:
          auto* mgr = new QNetworkAccessManager(this);
          QNetworkRequest req{QUrl(url)};
          req.setRawHeader("User-Agent", "d2d-launcher");
@@ -101,7 +101,7 @@ index 292d2d827..46ad7d703 100644
          auto* reply = mgr->get(req);
  
          auto* prog = new QProgressDialog(
-@@ -1335,7 +1359,11 @@ private:
+@@ -1486,7 +1510,11 @@ private:
                  [reply, file] { file->write(reply->readAll()); });
          connect(prog, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
          connect(reply, &QNetworkReply::finished, this,
@@ -114,7 +114,7 @@ index 292d2d827..46ad7d703 100644
              file->write(reply->readAll());
              file->close();
              prog->close();
-@@ -1344,10 +1372,35 @@ private:
+@@ -1495,10 +1523,35 @@ private:
              const bool ok = reply->error() == QNetworkReply::NoError;
              reply->deleteLater();
              if (!ok) {
@@ -151,10 +151,10 @@ index 292d2d827..46ad7d703 100644
                  tr("Saved to %1.\n\nNow click \"Fix: use LODPatch_114d.exe...\" "
                     "and pick this file.").arg(dst));
 diff --git a/components/userdir/userdir.hpp b/components/userdir/userdir.hpp
-index c959127ad..8c1c71a50 100644
+index 7711f57f0..0d221aa3f 100644
 --- a/components/userdir/userdir.hpp
 +++ b/components/userdir/userdir.hpp
-@@ -94,6 +94,16 @@ inline fs::path global_dir(std::string_view app) {
+@@ -98,6 +98,16 @@ inline fs::path global_dir(std::string_view app) {
  #endif
  }
  
