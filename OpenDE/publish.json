@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenDE-*.dmg",
+        "sourcePortStub": "opende",
+        "buildType": 1
+    }
+]

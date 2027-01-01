@@ -1,0 +1,263 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 827f6f3..ee926aa 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -100,7 +100,9 @@ if(NOT EMSCRIPTEN)
+   add_executable(ucc ${DX_UCC_SOURCES})
+   target_link_libraries(ucc PRIVATE dx-compiler SDL2::SDL2-static)
+   target_compile_definitions(ucc PRIVATE DEUSEX_GAME_DATA="${DEUSEX_GAME_DATA}")
+-  target_link_options(ucc PRIVATE -static-libstdc++ -static-libgcc)
++  if(NOT APPLE)
++    target_link_options(ucc PRIVATE -static-libstdc++ -static-libgcc)
++  endif()
+   list(APPEND DX_TARGETS ucc)
+ endif()
+ 
+@@ -110,7 +112,9 @@ if(DX_EDITOR_SOURCES)
+   target_link_libraries(deused PRIVATE dx-render dx-compiler imgui imguizmo SDL2::SDL2-static SDL2::SDL2main)
+   target_include_directories(deused SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/vendor/icons)
+   target_compile_definitions(deused PRIVATE DEUSEX_GAME_DATA="${DEUSEX_GAME_DATA}")
+-  target_link_options(deused PRIVATE -static-libstdc++ -static-libgcc)
++  if(NOT APPLE)
++    target_link_options(deused PRIVATE -static-libstdc++ -static-libgcc)
++  endif()
+   list(APPEND DX_TARGETS deused)
+ endif()
+ 
+@@ -127,6 +131,6 @@ foreach(tgt ${DX_TARGETS})
+   )
+ endforeach()
+ 
+-if(NOT EMSCRIPTEN)
++if(NOT EMSCRIPTEN AND NOT APPLE)
+   target_link_options(deusex PRIVATE -static-libstdc++ -static-libgcc)
+ endif()
+diff --git a/src/core/config.cc b/src/core/config.cc
+index 253fd5b..887bc27 100644
+--- a/src/core/config.cc
++++ b/src/core/config.cc
+@@ -6,6 +6,7 @@
+ #include <SDL_filesystem.h>
+ #include <SDL_stdinc.h>
+ 
++#include <algorithm>
+ #include <cstdlib>
+ #include <fstream>
+ #include <iomanip>
+@@ -283,6 +284,42 @@ namespace dx {
+             return libraries;
+         }
+ 
++#ifdef __APPLE__
++        // MSP: ~/Library/Application Support/DeusEx (SDL creates it)
++        std::filesystem::path applicationSupportDirectory()
++        {
++            char* pref = SDL_GetPrefPath(nullptr, "DeusEx");
++            return pref ? fromUtf8(pref) : std::filesystem::path();
++        }
++
++        // MSP: the folder itself, then folders up to two levels inside it, so
++        // a copied "Deus Ex" or GOG folder is found as it is
++        void addApplicationSupport(std::vector<std::filesystem::path>& candidates)
++        {
++            std::filesystem::path root = applicationSupportDirectory();
++            if (root.empty()) {
++                return;
++            }
++            candidates.push_back(root);
++            std::vector<std::filesystem::path> level { root };
++            for (int depth = 0; depth < 2; depth++) {
++                std::vector<std::filesystem::path> next;
++                for (const std::filesystem::path& directory : level) {
++                    std::error_code error;
++                    for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
++                        std::error_code ignored;
++                        if (it->is_directory(ignored)) {
++                            next.push_back(it->path());
++                        }
++                    }
++                }
++                std::sort(next.begin(), next.end());
++                candidates.insert(candidates.end(), next.begin(), next.end());
++                level = std::move(next);
++            }
++        }
++#endif
++
+         std::filesystem::path findGameRoot(const std::filesystem::path& fallback)
+         {
+             std::vector<std::filesystem::path> candidates;
+@@ -295,6 +332,9 @@ namespace dx {
+             if (char* base = SDL_GetBasePath()) {
+                 candidates.push_back(fromUtf8(base) / "game-data");
+             }
++#ifdef __APPLE__
++            addApplicationSupport(candidates);
++#endif
+             for (const std::filesystem::path& root : steamRoots()) {
+                 for (const std::filesystem::path& library : steamLibraries(root)) {
+                     candidates.push_back(library / "steamapps" / "common" / "Deus Ex");
+@@ -318,6 +358,17 @@ namespace dx {
+                     return fromUtf8(pref);
+                 }
+             }
++#endif
++#ifdef __APPLE__
++            // MSP: settings and saves, apart from the game's own files
++            if (!xdg) {
++                std::filesystem::path support = applicationSupportDirectory();
++                if (!support.empty()) {
++                    std::error_code error;
++                    std::filesystem::create_directories(support / "OpenDE", error);
++                    return support / "OpenDE";
++                }
++            }
+ #endif
+             const char* home = std::getenv("HOME");
+             std::filesystem::path base = xdg ? std::filesystem::path(xdg) : (home ? std::filesystem::path(home) / ".local" / "share" : std::filesystem::temp_directory_path());
+diff --git a/src/core/config.h b/src/core/config.h
+index 800fff0..128f1bd 100644
+--- a/src/core/config.h
++++ b/src/core/config.h
+@@ -32,6 +32,9 @@ namespace dx {
+     };
+ 
+     namespace config {
++#ifdef __APPLE__
++        std::filesystem::path applicationSupportDirectory();
++#endif
+         std::filesystem::path findGameRoot(const std::filesystem::path& fallback);
+         std::filesystem::path userDirectory();
+         void initialize(const std::filesystem::path& systemDirectory);
+diff --git a/src/game/main.cc b/src/game/main.cc
+index f4ca511..7f78e0e 100644
+--- a/src/game/main.cc
++++ b/src/game/main.cc
+@@ -20,6 +20,9 @@
+ #endif
+ 
+ #include <SDL.h>
++#ifdef __APPLE__
++#include <objc/message.h>
++#endif
+ #include <glad/gl.h>
+ 
+ #ifndef _WIN32
+@@ -546,7 +549,16 @@ namespace {
+ 
+         void applyVideoMode(bool fullscreen, int width, int height)
+         {
+-            if (fullscreen && browser) {
++            bool desktopSize = browser;
++#ifdef __APPLE__
++            // MSP: at the desktop's size, use a normal full screen space
++            // instead of switching the display's mode
++            SDL_DisplayMode desktop {};
++            if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(window), &desktop) == 0 && desktop.w == width && desktop.h == height) {
++                desktopSize = true;
++            }
++#endif
++            if (fullscreen && desktopSize) {
+                 SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+             } else if (fullscreen) {
+                 int display = SDL_GetWindowDisplayIndex(window);
+@@ -885,6 +897,24 @@ namespace {
+                 pendingShot = file.string();
+             };
+             dx::console::applyAudioSettings();
++#ifdef __APPLE__
++            // MSP: the game's own DeusEx.ini asks for 640x480. Start at the
++            // desktop's size until the player has settings of their own.
++            if (options.frames < 0 && !options.sizeGiven && !videoSetting("MSPVideoDefaults", 0)) {
++                SDL_DisplayMode desktop {};
++                if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(window), &desktop) == 0) {
++                    dx::Ini& ini = dx::config::system();
++                    std::string section = videoSection();
++                    ini.set(section, "FullscreenViewportX", std::to_string(desktop.w));
++                    ini.set(section, "FullscreenViewportY", std::to_string(desktop.h));
++                    ini.set(section, "WindowedViewportX", std::to_string(options.width));
++                    ini.set(section, "WindowedViewportY", std::to_string(options.height));
++                    ini.set(section, "StartupFullscreen", "True");
++                    ini.set(section, "MSPVideoDefaults", "True");
++                    ini.save();
++                }
++            }
++#endif
+             if (options.frames < 0 && !options.sizeGiven) {
+                 bool fullscreen = videoSetting("StartupFullscreen", 0) != 0;
+                 applyVideoMode(fullscreen, videoSetting(fullscreen ? "FullscreenViewportX" : "WindowedViewportX", options.width), videoSetting(fullscreen ? "FullscreenViewportY" : "WindowedViewportY", options.height));
+@@ -1183,6 +1213,16 @@ namespace {
+                     running = false;
+                     break;
+                 case SDL_KEYDOWN:
++#ifdef __APPLE__
++                    // MSP: Command-Return switches full screen; other Command
++                    // shortcuts aren't game keys
++                    if (event.key.keysym.mod & KMOD_GUI) {
++                        if (event.key.keysym.sym == SDLK_RETURN && !event.key.repeat) {
++                            dx::console::toggleFullscreenHook();
++                        }
++                        break;
++                    }
++#endif
+                     if (!event.key.repeat) {
+                         handleKey(translateKey(event.key.keysym.sym), true);
+                     } else if (!consoleKeyEvent(translateKey(event.key.keysym.sym), dx::IST_Hold, 0)) {
+@@ -1477,6 +1517,20 @@ namespace {
+             int width = 0;
+             int height = 0;
+             SDL_GL_GetDrawableSize(window, &width, &height);
++#ifdef __APPLE__
++            // MSP: after a resize, macOS can keep showing the OpenGL surface
++            // with its old layout, which garbles the picture or crashes in
++            // Apple's software renderer. Attaching the view again replaces it.
++            if (width != surfaceWidth || height != surfaceHeight) {
++                surfaceWidth = width;
++                surfaceHeight = height;
++                void* context = SDL_GL_GetCurrentContext();
++                void* view = reinterpret_cast<void* (*)(void*, SEL)>(objc_msgSend)(context, sel_registerName("view"));
++                reinterpret_cast<void (*)(void*, SEL)>(objc_msgSend)(context, sel_registerName("clearDrawable"));
++                reinterpret_cast<void (*)(void*, SEL, void*)>(objc_msgSend)(context, sel_registerName("setView:"), view);
++                reinterpret_cast<void (*)(void*, SEL)>(objc_msgSend)(context, sel_registerName("update"));
++            }
++#endif
+             render(width, height);
+             renderer->applyBrightness(static_cast<float>(std::atof(dx::config::system().get(videoSection(), "Brightness").value_or("0.5").c_str())));
+             dx::audio::update(viewLocation, viewRotation, delta);
+@@ -1541,6 +1595,10 @@ namespace {
+         int frameWidth = 1;
+         double viewportTime = 0;
+         int frameHeight = 1;
++#ifdef __APPLE__
++        int surfaceWidth = 0;
++        int surfaceHeight = 0;
++#endif
+         bool running = true;
+         uint64_t last = 0;
+         int frame = 0;
+@@ -1669,6 +1727,16 @@ int main(int argc, char** argv)
+         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+         return 1;
+     }
++#ifdef __APPLE__
++    // MSP: say where the game's files go if they aren't there
++    std::error_code dataError;
++    if (!std::filesystem::is_regular_file(dx::config::findGameRoot(DEUSEX_GAME_DATA) / "System" / "DeusEx.u", dataError)) {
++        std::string message = "OpenDE needs the files of the original Deus Ex (Game of the Year Edition, version 1.112fm).\n\nCopy the game's System, Maps, Textures, Sounds and Music folders, or the whole game folder, into:\n\n" + dx::config::applicationSupportDirectory().string();
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Deus Ex game data not found", message.c_str(), nullptr);
++        SDL_Quit();
++        return 1;
++    }
++#endif
+ #ifdef __EMSCRIPTEN__
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+@@ -1680,7 +1748,7 @@ int main(int argc, char** argv)
+ #endif
+     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+-    SDL_Window* window = SDL_CreateWindow("Deus Ex", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
++    SDL_Window* window = SDL_CreateWindow("Deus Ex", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+     if (!window) {
+         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+         return 1;
