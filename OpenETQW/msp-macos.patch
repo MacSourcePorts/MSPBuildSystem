@@ -1,0 +1,461 @@
+diff --git a/neo/CMakeLists.txt b/neo/CMakeLists.txt
+index 81ddcea..e3d6f6e 100644
+--- a/neo/CMakeLists.txt
++++ b/neo/CMakeLists.txt
+@@ -41,7 +41,9 @@ else()
+ 	set(CMAKE_SKIP_RPATH ON CACHE BOOL "Skip RPATH" FORCE)
+ endif()
+ 
+-set(DHEWM3BINARY "openetqw")
++if(NOT DHEWM3BINARY)
++	set(DHEWM3BINARY "openetqw")
++endif()
+ 
+ include(CheckCXXCompilerFlag)
+ include(GNUInstallDirs OPTIONAL RESULT_VARIABLE GNUINSTALLDIRS)
+@@ -471,11 +473,11 @@ if(D3_COMPILER_IS_GCC_OR_CLANG)
+ 		add_definitions(-DMACOS_X=1)
+ 
+ 		if(cpu STREQUAL "x86_64")
+-			add_compile_options(-arch x86_64 -mmacosx-version-min=10.7)
+-			set(ldflags "${ldflags} -arch x86_64 -mmacosx-version-min=10.7")
++			add_compile_options(-arch x86_64 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
++			set(ldflags "${ldflags} -arch x86_64 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+ 		elseif(cpu STREQUAL "arm64")
+-			add_compile_options(-arch arm64 -mmacosx-version-min=10.7)
+-			set(ldflags "${ldflags} -arch arm64 -mmacosx-version-min=10.7")
++			add_compile_options(-arch arm64 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
++			set(ldflags "${ldflags} -arch arm64 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+ 		elseif(cpu STREQUAL "x86")
+ 			CHECK_CXX_COMPILER_FLAG("-arch i386" cxx_has_arch_i386)
+ 			if(cxx_has_arch_i386)
+@@ -685,7 +687,8 @@ set(src_renderer
+ 	renderer/stblib_impls.c
+ )
+ 
+-if(cpu STREQUAL "x86_64" AND NOT MSVC)
++# MSP: not on macOS, where one build makes both architectures (r_useMaskedOcclusionCulling is off by default)
++if(cpu STREQUAL "x86_64" AND NOT MSVC AND NOT APPLE)
+ 	set(src_moc
+ 		libs/moc/MaskedOcclusionCulling.cpp
+ 		libs/moc/MaskedOcclusionCullingAVX2.cpp
+diff --git a/neo/framework/FileSystem.cpp b/neo/framework/FileSystem.cpp
+index d8666e9..1164ab3 100644
+--- a/neo/framework/FileSystem.cpp
++++ b/neo/framework/FileSystem.cpp
+@@ -2689,6 +2689,9 @@ void idFileSystemLocal::Init( void ) {
+ 	if ( fs_devpath.GetString()[0] == '\0' ) {
+ #ifdef WIN32
+ 		fs_devpath.SetString( fs_cdpath.GetString()[0] ? fs_cdpath.GetString() : fs_basepath.GetString() );
++#elif defined(__APPLE__)
++		extern const char *OSX_GetResourcePath();
++		fs_devpath.SetString( OSX_GetResourcePath() );
+ #else
+ 		fs_devpath.SetString( fs_savepath.GetString() );
+ #endif
+diff --git a/neo/game/etqw/ui/UIEditHelper.h b/neo/game/etqw/ui/UIEditHelper.h
+index b2e92e8..392a11c 100644
+--- a/neo/game/etqw/ui/UIEditHelper.h
++++ b/neo/game/etqw/ui/UIEditHelper.h
+@@ -1047,7 +1047,7 @@ void sdUIEditHelper< UIEditClass, StrClass, CharType >::DrawText( const idVec4&
+ 
+ 				offsetRect = rect;
+ 				offsetRect.TranslateSelf( 0.0f, parent->lineHeight * i );
+-				parent->sdUIWindow::DrawText( builder.c_str(), color, parent->fontSize, offsetRect, parent->cachedFontHandle, parent->GetDrawTextFlags() );
++				parent->DrawText( builder.c_str(), color, parent->fontSize, offsetRect, parent->cachedFontHandle, parent->GetDrawTextFlags() );
+ 			}
+ 			line = line->GetNode().Next();
+ 			i++;
+diff --git a/neo/game/etqw/ui/UIObject.cpp b/neo/game/etqw/ui/UIObject.cpp
+index 470c04b..5366af2 100644
+--- a/neo/game/etqw/ui/UIObject.cpp
++++ b/neo/game/etqw/ui/UIObject.cpp
+@@ -123,7 +123,9 @@ void sdUIObject::EnumerateEvents( const char* name, const idList<unsigned short>
+ 
+ 	if( !idStr::Icmp( name, "onPropertyChanged" ) ) {
+ 		if( flags.Empty() ) {
+-			gameLocal.Error( "Event 'onPropertyChanged' no property specified" );
++			// MSP: the main menu of the 1.0 disc version has one of these
++			gameLocal.Warning( "Event 'onPropertyChanged' no property specified" );
++			return;
+ 		}
+ 		int i;
+ 		for( i = 0; i < flags.Num(); i++ ) {
+diff --git a/neo/game/etqw/ui/UserInterfaceExpressions.cpp b/neo/game/etqw/ui/UserInterfaceExpressions.cpp
+index f83a707..cb9ccf1 100644
+--- a/neo/game/etqw/ui/UserInterfaceExpressions.cpp
++++ b/neo/game/etqw/ui/UserInterfaceExpressions.cpp
+@@ -693,6 +693,16 @@ void sdFunctionExpression::FreeStack( void ) {
+ sdFunctionExpression::sdFunctionExpression( const char* functionName, sdUserInterfaceScope* scope, sdUIFunctionInstance* _function, idStrList& list ) : function( NULL ), _stack(NULL), expressions(1) {
+ 	const sdUIFunction* functionInfo = _function->GetFunctionInfo();
+ 
++	// MSP: the GUIs of the 1.0 disc version call some functions with fewer
++	// parameters than those of the last patch. The missing ones are 0 or empty.
++	if ( list.Num() < functionInfo->GetNumParms() ) {
++		gameLocal.Warning( "Invalid Number of Parms for Function '%s' ( expected %i but received %i )", functionName, functionInfo->GetNumParms(), list.Num() );
++		for ( int i = list.Num(); i < functionInfo->GetNumParms(); i++ ) {
++			const sdProperties::ePropertyType type = functionInfo->GetParm( i );
++			list.Append( type == sdProperties::PT_STRING || type == sdProperties::PT_WSTRING ? "\"\"" : "0" );
++		}
++	}
++
+ 	if ( list.Num() != functionInfo->GetNumParms() ) {
+ 		gameLocal.Error( "Invalid Number of Parms for Function '%s' ( expected %i but received %i )", functionName, functionInfo->GetNumParms(), list.Num() );
+ 	}
+diff --git a/neo/renderer/MegaTextureETQW.cpp b/neo/renderer/MegaTextureETQW.cpp
+index 172155a..ab2a854 100644
+--- a/neo/renderer/MegaTextureETQW.cpp
++++ b/neo/renderer/MegaTextureETQW.cpp
+@@ -30,6 +30,13 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
+ #include "renderer/Image.h"
+ 
+ #include <thread>
++
++#ifdef __APPLE__
++#include "sys/osx/big_stack_thread.h"
++#define etqwThread_t idBigStackThread
++#else
++#define etqwThread_t std::thread
++#endif
+ #include <mutex>
+ #include <condition_variable>
+ #include <deque>
+@@ -862,7 +869,7 @@ private:
+ 	bool			RequestTile( int clipIndex, int tx, int ty );
+ 
+ 	static const int MAX_WORKERS = 4;
+-	std::thread		workers[MAX_WORKERS];
++	etqwThread_t	workers[MAX_WORKERS];
+ 	idMegaTextureFile *workerFiles[MAX_WORKERS];
+ 	int				numWorkers;
+ 	bool			workerRunning;
+@@ -1008,7 +1015,7 @@ void idMegaClipETQW::StartWorker() {
+ 		workerFiles[numWorkers++] = f;
+ 	}
+ 	for ( int i = 0; i < numWorkers; i++ ) {
+-		workers[i] = std::thread( [this, i]() { WorkerThread( i ); } );
++		workers[i] = etqwThread_t( [this, i]() { WorkerThread( i ); } );
+ 	}
+ 	workerRunning = true;
+ }
+diff --git a/neo/renderer/RenderSystem_init.cpp b/neo/renderer/RenderSystem_init.cpp
+index 6a8caad..18dc317 100644
+--- a/neo/renderer/RenderSystem_init.cpp
++++ b/neo/renderer/RenderSystem_init.cpp
+@@ -61,8 +61,13 @@ idCVar r_useLightPortalFlow( "r_useLightPortalFlow", "1", CVAR_RENDERER | CVAR_B
+ idCVar r_multiSamples( "r_multiSamples", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "number of antialiasing samples" );
+ idCVar r_mode( "r_mode", "5", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "video mode number" );
+ idCVar r_displayRefresh( "r_displayRefresh", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "optional display refresh rate option for vid mode", 0.0f, 200.0f );
+-idCVar r_fullscreen( "r_fullscreen", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "0 = windowed, 1 = full screen" );
+-idCVar r_fullscreenDesktop( "r_fullscreenDesktop", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "0: 'real' fullscreen mode 1: keep resolution 'desktop' fullscreen mode" );
++#ifdef __APPLE__ // MSP: full screen at the desktop's resolution
++#define MSP_FULLSCREEN_DEFAULT "1"
++#else
++#define MSP_FULLSCREEN_DEFAULT "0"
++#endif
++idCVar r_fullscreen( "r_fullscreen", MSP_FULLSCREEN_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "0 = windowed, 1 = full screen" );
++idCVar r_fullscreenDesktop( "r_fullscreenDesktop", MSP_FULLSCREEN_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "0: 'real' fullscreen mode 1: keep resolution 'desktop' fullscreen mode" );
+ idCVar r_customWidth( "r_customWidth", "720", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen width. set r_mode to -1 to activate" );
+ idCVar r_customHeight( "r_customHeight", "486", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen height. set r_mode to -1 to activate" );
+ idCVar r_singleTriangle( "r_singleTriangle", "0", CVAR_RENDERER | CVAR_BOOL, "only draw a single triangle per primitive" );
+diff --git a/neo/renderer/tr_moc.cpp b/neo/renderer/tr_moc.cpp
+index 2797546..9be5f04 100644
+--- a/neo/renderer/tr_moc.cpp
++++ b/neo/renderer/tr_moc.cpp
+@@ -458,6 +458,9 @@ bool R_MOC_TestViewDepth( float depth ) {
+ 	return false;
+ }
+ 
++void R_MOC_FreeOccluders( void ) {
++}
++
+ void R_MOC_Shutdown( void ) {
+ }
+ 
+diff --git a/neo/renderer/tr_smp.cpp b/neo/renderer/tr_smp.cpp
+index f886fb1..6214886 100644
+--- a/neo/renderer/tr_smp.cpp
++++ b/neo/renderer/tr_smp.cpp
+@@ -41,11 +41,18 @@ static void RB_ExecuteFrame( frameData_t *frame ) {
+ #include <condition_variable>
+ #include <atomic>
+ 
++#ifdef __APPLE__
++#include "sys/osx/big_stack_thread.h"
++#define etqwThread_t idBigStackThread
++#else
++#define etqwThread_t std::thread
++#endif
++
+ #include "sys/sys_imgui.h"
+ 
+ idCVar r_smp( "r_smp", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "run the render back end on its own thread, in parallel with the game and the front end of the next frame" );
+ 
+-static std::thread				renderThread;
++static etqwThread_t				renderThread;
+ static std::mutex				smpMutex;
+ static std::condition_variable	smpCond;
+ static bool						smpRunning;
+@@ -114,7 +121,7 @@ void R_SMP_Init( void ) {
+ 	smpWantRelease = false;
+ 	smpRenderOwns = false;
+ 	smpPendingFrame = NULL;
+-	renderThread = std::thread( R_SMP_RenderThread );
++	renderThread = etqwThread_t( R_SMP_RenderThread );
+ 	smpRunning = true;
+ 	common->Printf( "render back end thread started\n" );
+ }
+diff --git a/neo/sys/glimp.cpp b/neo/sys/glimp.cpp
+index 4ac1f86..b612c33 100644
+--- a/neo/sys/glimp.cpp
++++ b/neo/sys/glimp.cpp
+@@ -186,6 +186,13 @@ bool GLimp_Init(glimpParms_t parms) {
+ 
+ 	My_SDL_WindowFlags flags = SDL_WINDOW_OPENGL;
+ 
++#ifdef __APPLE__
++	// MSP: after a resize SDL updates the context when the render thread swaps
++	// buffers, by default waiting for the main thread to do it, which can be
++	// waiting for the render thread
++	SDL_SetHint( "SDL_MAC_OPENGL_ASYNC_DISPATCH", "1" );
++#endif
++
+ 	if (parms.fullScreen == 1)
+ 	{
+ #if SDL_VERSION_ATLEAST(3, 0, 0)
+@@ -582,7 +589,9 @@ try_again:
+ 		// for HighDPI, window size and drawable size can differ
+ 		GLimp_UpdateWindowSize();
+ 
++#ifndef __APPLE__ // MSP: the Dock already shows the app's own icon
+ 		SetSDLIcon(); // for SDL2  this must be done after creating the window
++#endif
+ 
+ 		// TODO: also check for fullscreen-desktop?
+ 		glConfig.isFullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+@@ -1350,6 +1359,9 @@ void GLimp_CheckWindowSize()
+ 	SDL_GL_GetDrawableSize( window, &w, &h );
+   #endif
+ 	if ( w > 0 && h > 0 && ( w != glConfig.vidWidth || h != glConfig.vidHeight ) ) {
++#ifdef __APPLE__
++		R_SMP_TakeContext(); // MSP: lets SDL update the context on this thread
++#endif
+ 		GLimp_UpdateWindowSize();
+ 		common->Printf( "window resized to %d x %d\n", glConfig.vidWidth, glConfig.vidHeight );
+ 	}
+diff --git a/neo/sys/osx/DOOMController.mm b/neo/sys/osx/DOOMController.mm
+index d16a115..d75ba7c 100644
+--- a/neo/sys/osx/DOOMController.mm
++++ b/neo/sys/osx/DOOMController.mm
+@@ -52,6 +52,72 @@
+ static char save_path[MAXPATHLEN];
+ 
+ 
++static char resource_path[MAXPATHLEN];
++
++// MSP: the port's own base folder is in the bundle
++const char* OSX_GetResourcePath() {
++	return resource_path;
++}
++
++static NSString* OSX_GameFolder() {
++	return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/EnemyTerritoryQuakeWars"];
++}
++
++// MSP: a folder whose base folder has the game's pk4 files
++static bool OSX_HasGameData( NSString* folder ) {
++	NSString* base = [folder stringByAppendingPathComponent:@"base"];
++	NSArray* files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:base error:NULL];
++	for( NSString* file in files ) {
++		NSString* name = [file lowercaseString];
++		if( [name hasPrefix:@"pak0"] && [name hasSuffix:@".pk4"] )
++			return true;
++	}
++	return false;
++}
++
++// MSP: the game folder itself or a folder up to three levels inside it, so the
++// disc's Setup folder or a whole installation can be copied as it is
++static NSString* OSX_FindGameData( NSString* root ) {
++	NSFileManager* fm = [NSFileManager defaultManager];
++	NSArray* level = [NSArray arrayWithObject:root];
++	for( int depth = 0; depth < 4; depth++ ) {
++		NSMutableArray* next = [NSMutableArray array];
++		for( NSString* folder in level ) {
++			if( OSX_HasGameData( folder ) )
++				return folder;
++			NSArray* names = [[fm contentsOfDirectoryAtPath:folder error:NULL] sortedArrayUsingSelector:@selector(compare:)];
++			for( NSString* name in names ) {
++				NSString* path = [folder stringByAppendingPathComponent:name];
++				BOOL isDir = NO;
++				if( [fm fileExistsAtPath:path isDirectory:&isDir] && isDir )
++					[next addObject:path];
++			}
++		}
++		level = next;
++	}
++	return root;
++}
++
++// MSP: shown by Sys_Error(), which otherwise only writes to the log
++void OSX_ShowError( const char* message ) {
++	if( ![NSThread isMainThread] )
++		return;
++	NSAlert* alert = [[[NSAlert alloc] init] autorelease];
++	if( !OSX_HasGameData( OSX_FindGameData( OSX_GameFolder() ) ) ) {
++		[alert setMessageText:@"OpenETQW needs the files from Enemy Territory: QUAKE Wars"];
++		[alert setInformativeText:@"Copy the game's base folder (on the DVD it is in Setup/Data) to:\n\n~/Library/Application Support/EnemyTerritoryQuakeWars\n\nThen open OpenETQW again."];
++		[alert addButtonWithTitle:@"Show Folder"];
++		[alert addButtonWithTitle:@"Quit"];
++	} else {
++		[alert setMessageText:@"OpenETQW had to stop"];
++		[alert setInformativeText:[NSString stringWithUTF8String:message] ?: @"Unknown error"];
++		[alert addButtonWithTitle:@"Quit"];
++	}
++	[NSApp activateIgnoringOtherApps:YES];
++	if( [alert runModal] == NSAlertFirstButtonReturn && [[alert buttons] count] > 1 )
++		[[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:OSX_GameFolder()]];
++}
++
+ const char* Posix_GetExePath() {
+ 	return exe_path;
+ }
+@@ -196,19 +262,13 @@ int SDL_main( int argc, char *argv[] ) {
+ 		Sys_Error("Could not access application resources");
+ 
+ 	// DG: set exe_path so Posix_InitSignalHandlers() can call Posix_GetExePath()
+-	strncpy(exe_path, [ [ [ NSBundle mainBundle ] bundlePath ] cStringUsingEncoding:NSUTF8StringEncoding ], sizeof(exe_path)-1);
++	strncpy(exe_path, [ [ [ NSBundle mainBundle ] executablePath ] cStringUsingEncoding:NSUTF8StringEncoding ], sizeof(exe_path)-1);
+ 	exe_path[sizeof(exe_path)-1] = '\0';
+ 	// same for save_path for Posix_GetSavePath()
+-	D3_snprintfC99(save_path, sizeof(save_path), "%s/Library/Application Support/openetqw", [NSHomeDirectory() cStringUsingEncoding:NSUTF8StringEncoding]);
+-	// and preinitializing basepath is easy enough so do that as well
+-	{
+-		char* snap;
+-		strncpy(base_path, exe_path, sizeof(base_path)-1);
+-		base_path[sizeof(base_path)-1] = '\0';
+-		snap = strrchr(base_path, '/');
+-		if (snap)
+-			*snap = '\0';
+-	}
++	D3_snprintfC99(save_path, sizeof(save_path), "%s/OpenETQW", [OSX_GameFolder() fileSystemRepresentation]); // MSP: settings and logs, apart from the game's own files
++	strncpy(resource_path, [[[NSBundle mainBundle] resourcePath] fileSystemRepresentation], sizeof(resource_path)-1);
++	// MSP: and basepath, where the game's files are
++	strncpy(base_path, [OSX_FindGameData( OSX_GameFolder() ) fileSystemRepresentation], sizeof(base_path)-1);
+ 
+ 	Posix_InitSignalHandlers(); // DG: added signal handlers for POSIX platforms
+ 
+diff --git a/neo/sys/osx/big_stack_thread.h b/neo/sys/osx/big_stack_thread.h
+new file mode 100644
+index 0000000..466e703
+--- /dev/null
++++ b/neo/sys/osx/big_stack_thread.h
+@@ -0,0 +1,52 @@
++#ifndef __BIG_STACK_THREAD_H__
++#define __BIG_STACK_THREAD_H__
++
++// MSP: std::thread's stacks are only 512 KB on macOS (8 MB on Linux), too small
++// for the render back end and its _alloca()s. This is a std::thread with 8 MB.
++
++#include <pthread.h>
++#include <functional>
++#include <system_error>
++
++class idBigStackThread {
++public:
++	idBigStackThread() : handle(), running( false ) {}
++	explicit idBigStackThread( std::function<void()> work ) : handle(), running( false ) {
++		pthread_attr_t attr;
++		pthread_attr_init( &attr );
++		pthread_attr_setstacksize( &attr, 8 * 1024 * 1024 );
++		std::function<void()> *arg = new std::function<void()>( std::move( work ) );
++		const int err = pthread_create( &handle, &attr, Run, arg );
++		pthread_attr_destroy( &attr );
++		if ( err != 0 ) {
++			delete arg;
++			throw std::system_error( err, std::generic_category() );
++		}
++		running = true;
++	}
++	idBigStackThread( idBigStackThread &&other ) : handle( other.handle ), running( other.running ) { other.running = false; }
++	idBigStackThread &operator=( idBigStackThread &&other ) {
++		handle = other.handle;
++		running = other.running;
++		other.running = false;
++		return *this;
++	}
++	bool joinable() const { return running; }
++	void join() {
++		pthread_join( handle, NULL );
++		running = false;
++	}
++
++private:
++	static void *Run( void *arg ) {
++		std::function<void()> *work = static_cast<std::function<void()> *>( arg );
++		( *work )();
++		delete work;
++		return NULL;
++	}
++
++	pthread_t	handle;
++	bool		running;
++};
++
++#endif
+diff --git a/neo/sys/platform.h b/neo/sys/platform.h
+index 8d32260..cb0cae0 100644
+--- a/neo/sys/platform.h
++++ b/neo/sys/platform.h
+@@ -33,6 +33,22 @@ If you have questions concerning this license or the applicable additional terms
+ #include "framework/BuildDefines.h"
+ #include "framework/Profiling.h"
+ 
++#if defined(__APPLE__) && defined(__cplusplus)
++// MSP: libc++'s headers use snprintf, strcmp etc, so they must be included
++// before idlib/Str.h replaces those with macros
++#include <algorithm>
++#include <atomic>
++#include <condition_variable>
++#include <functional>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++#endif
++
+ #ifdef _WIN32
+ #include <malloc.h> // _alloca()
+ #endif
+diff --git a/neo/sys/posix/posix_main.cpp b/neo/sys/posix/posix_main.cpp
+index d9f2e8d..1740835 100644
+--- a/neo/sys/posix/posix_main.cpp
++++ b/neo/sys/posix/posix_main.cpp
+@@ -1342,6 +1342,10 @@ void Sys_Printf(const char *msg, ...) {
+ Sys_Error
+ ================
+ */
++#ifdef __APPLE__
++void OSX_ShowError( const char *message );
++#endif
++
+ void Sys_Error(const char *error, ...) {
+ 	va_list argptr;
+ 
+@@ -1351,5 +1355,13 @@ void Sys_Error(const char *error, ...) {
+ 	va_end( argptr );
+ 	Sys_Printf( "\n" );
+ 
++#ifdef __APPLE__
++	char message[4096];
++	va_start( argptr, error );
++	idStr::vsnPrintf( message, sizeof( message ), error, argptr );
++	va_end( argptr );
++	OSX_ShowError( message );
++#endif
++
+ 	Posix_Exit( EXIT_FAILURE );
+ }

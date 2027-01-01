@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenETQW-*.dmg",
+        "sourcePortStub": "openetqw",
+        "buildType": 1
+    }
+]
