@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenCiv3-*.dmg",
+        "sourcePortStub": "openciv3",
+        "buildType": 1
+    }
+]

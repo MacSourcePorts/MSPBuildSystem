@@ -1,0 +1,173 @@
+diff --git a/C7/Credits.cs b/C7/Credits.cs
+index 8ef55622..9e362183 100644
+--- a/C7/Credits.cs
++++ b/C7/Credits.cs
+@@ -23,12 +23,12 @@ public partial class Credits : Node2D {
+ 
+ 	private void LoadCreditsText() {
+ 		try {
+-			creditsText = System.IO.File.ReadAllText("./Text/credits.txt");
++			creditsText = System.IO.File.ReadAllText(GamePaths.BaseDir + "Text/credits.txt");
+ 		} catch (System.Exception ex) {
+ 			log.Error(ex, "Failed to read from credits.txt!");
+ 		}
+ 		try {
+-			assetCreditsText = System.IO.File.ReadAllText("./Text/asset_credits.md");
++			assetCreditsText = System.IO.File.ReadAllText(GamePaths.BaseDir + "Text/asset_credits.md");
+ 		} catch (System.Exception ex) {
+ 			log.Warning(ex, "Failed to read from asset_credits.md!");
+ 		}
+@@ -37,7 +37,7 @@ public partial class Credits : Node2D {
+ 		} catch (System.Exception ex) {
+ 			log.Warning(ex, "Failed to read from ../NOTICE.md!");
+ 			try {
+-				licencesText = System.IO.File.ReadAllText("./Text/NOTICE.md");
++				licencesText = System.IO.File.ReadAllText(GamePaths.BaseDir + "Text/NOTICE.md");
+ 			} catch (System.Exception ex2) {
+ 				log.Warning(ex2, "Failed to read from ./Text/NOTICE.md!");
+ 			}
+diff --git a/C7/Game.cs b/C7/Game.cs
+index 044e16dd..9ea9a4f0 100644
+--- a/C7/Game.cs
++++ b/C7/Game.cs
+@@ -1107,6 +1107,11 @@ public partial class Game : Node {
+ 			return;
+ 		}
+ 
++		// nor while typing a file name (fixed upstream after v0.3-dutch-2)
++		if (FileDialog != null && FileDialog.Visible) {
++			return;
++		}
++
+ 		if (currentAction == C7Action.OpenGameMenu) {
+ 			EmitGameMainMenuSignal();
+ 			return;
+diff --git a/C7/GamePaths.cs b/C7/GamePaths.cs
+index e86b29d2..98d6e2d5 100644
+--- a/C7/GamePaths.cs
++++ b/C7/GamePaths.cs
+@@ -15,9 +15,9 @@ public static class GamePaths {
+ 				} else {
+ 					string exeDir = OS.GetExecutablePath().GetBaseDir();
+ 					// On macOS the exe is inside *.app/Contents/MacOS/;
+-					// data files live alongside the .app bundle.
++					// data files are in the bundle's Resources.
+ 					if (exeDir.Contains(".app/Contents/MacOS")) {
+-						_baseDir = Path.GetFullPath(Path.Combine(exeDir, "..", "..", "..")) + "/";
++						_baseDir = Path.GetFullPath(Path.Combine(exeDir, "..", "Resources")) + "/";
+ 					} else {
+ 						_baseDir = exeDir + "/";
+ 					}
+@@ -48,7 +48,8 @@ public static class GamePaths {
+ 	public static string WritableDir {
+ 		get {
+ 			if (_writableDir == null) {
+-				_writableDir = CanWriteTo(BaseDir) ? BaseDir : ProjectSettings.GlobalizePath("user://");
++				// Never write into a .app bundle: it breaks the code signature.
++				_writableDir = !BaseDir.Contains(".app/Contents/") && CanWriteTo(BaseDir) ? BaseDir : ProjectSettings.GlobalizePath("user://");
+ 			}
+ 			return _writableDir;
+ 		}
+@@ -77,10 +78,28 @@ public static class GamePaths {
+ 
+ 	public static string LogFilePath => Path.Combine(WritableDir, "log.txt");
+ 
++	/// <summary>Where our own saved games go (created if needed).</summary>
++	public static string SavesDir {
++		get {
++			string dir = Path.Combine(ProjectSettings.GlobalizePath("user://"), "Saves");
++			Directory.CreateDirectory(dir);
++			return dir;
++		}
++	}
++
+ 	public static string GameModesDir => Path.Combine(BaseDir, "Lua");
+ 	public static GameMode.Config basic = new("civ3");
+ 	public static GameMode.Config standalone = new("civ3", ["standalone"]);
+ 
+ 	// For now this needs to get passed to QueryCiv3 when importing.
+-	public static string DefaultBicPath { get => Util.GetCiv3Path() + "/Conquests/conquests.biq"; }
++	public static string DefaultBicPath {
++		get {
++			string root = Util.GetCiv3Path();
++			string path = root + "/Conquests/conquests.biq";
++			// GOG's installer moves this file into place when it runs. In a copy
++			// unpacked with innoextract it is still in __support/save.
++			string unpacked = root + "/__support/save/Conquests/conquests.biq";
++			return !File.Exists(path) && File.Exists(unpacked) ? unpacked : path;
++		}
++	}
+ }
+diff --git a/C7/UIElements/Civ3FileDialog.cs b/C7/UIElements/Civ3FileDialog.cs
+index b356ec3a..d8d15d58 100644
+--- a/C7/UIElements/Civ3FileDialog.cs
++++ b/C7/UIElements/Civ3FileDialog.cs
+@@ -23,13 +23,19 @@ public partial class Civ3FileDialog : FileDialog {
+ 		FileSelected += OnFileSelected;
+ 	}
+ 
++	private static string DirectoryFor(string RelPath) {
++		// saves go in our own folder, not the Civ3 install (which may be
++		// missing, or have no Saves folder)
++		return RelPath == "Conquests/Saves" ? GamePaths.SavesDir : Util.Civ3Root + "/" + RelPath;
++	}
++
+ 	public void SetDirectoryForLoading(string RelPath) {
+-		CurrentDir = Util.Civ3Root + "/" + RelPath;
++		CurrentDir = DirectoryFor(RelPath);
+ 		FileMode = FileDialog.FileModeEnum.OpenFile;
+ 	}
+ 
+ 	public void SetDirectoryForSaving(string RelPath) {
+-		CurrentDir = Util.Civ3Root + "/" + RelPath;
++		CurrentDir = DirectoryFor(RelPath);
+ 		FileMode = FileDialog.FileModeEnum.SaveFile;
+ 	}
+ 
+diff --git a/C7/project.godot b/C7/project.godot
+index a6b1f5dc..519e74e9 100644
+--- a/C7/project.godot
++++ b/C7/project.godot
+@@ -12,6 +12,8 @@ config_version=5
+ 
+ config/name="OpenCiv3"
+ config/version="0.3 Dutch 2"
++config/use_custom_user_dir=true
++config/custom_user_dir_name="OpenCiv3"
+ run/main_scene="res://UIElements/MainMenu/main_menu.tscn"
+ config/features=PackedStringArray("4.4", "C#")
+ boot_splash/fullsize=false
+diff --git a/QueryCiv3/Civ3Location.cs b/QueryCiv3/Civ3Location.cs
+index ca14acd6..85dec03e 100644
+--- a/QueryCiv3/Civ3Location.cs
++++ b/QueryCiv3/Civ3Location.cs
+@@ -19,6 +19,19 @@ namespace QueryCiv3 {
+ 
+ 		private static string GetHome() => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+ 
++		/// <summary>
++		/// macOS: a copy of the game's folder in
++		/// ~/Library/Application Support/Civilization3, either directly or in
++		/// the "app" folder innoextract makes from GOG's installer.
++		/// </summary>
++		private static string AppSupportCiv3() {
++			if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return null;
++			string home = GetHome();
++			if (string.IsNullOrEmpty(home)) return null;
++			string root = Path.Combine(home, "Library/Application Support/Civilization3");
++			return new[] { root, Path.Combine(root, "app") }.FirstOrDefault(dir => File.Exists(Path.Combine(dir, "civ3id.mb")));
++		}
++
+ 		private static bool FolderIsCiv3(DirectoryInfo di) {
+ 			return di.EnumerateFiles().Any(f => f.Name == "civ3id.mb");
+ 		}
+@@ -52,6 +65,9 @@ namespace QueryCiv3 {
+ 				}
+ 			}
+ 
++			path = AppSupportCiv3();
++			if (path != null) { return path; }
++
+ 			// Check for a civ3 folder in steamapps/common
+ 			string steam = SteamCommonDir();
+ 			if (!string.IsNullOrEmpty(steam)) {
