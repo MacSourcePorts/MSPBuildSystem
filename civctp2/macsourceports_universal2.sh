@@ -34,6 +34,9 @@ cd ../../${PROJECT_NAME}
 # code around it (or taken one of the fixes); a real conflict still stops the
 # build. It stages the changes, so use "git diff HEAD" to regenerate the patch.
 if ! git apply -R --check "${PATCH_DIR}/msp-macos.patch" 2>/dev/null; then
+	# --3way trusts the timestamps in git's index, which can be stale right after
+	# a checkout ("does not match index"), so refresh them first
+	git update-index -q --refresh || true
 	git apply --3way "${PATCH_DIR}/msp-macos.patch"
 fi
 

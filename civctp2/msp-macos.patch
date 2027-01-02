@@ -1,8 +1,8 @@
 diff --git a/ctp2_code/ai/diplomacy/diplomat.cpp b/ctp2_code/ai/diplomacy/diplomat.cpp
-index ea0de95fd..2a97e8bc5 100644
+index cb896e8a6..ae4e1a710 100644
 --- a/ctp2_code/ai/diplomacy/diplomat.cpp
 +++ b/ctp2_code/ai/diplomacy/diplomat.cpp
-@@ -117,7 +117,7 @@
+@@ -120,7 +120,7 @@
  #include "RandGen.h"            // g_rand
  #include "GameSettings.h"
  
@@ -12,23 +12,27 @@ index ea0de95fd..2a97e8bc5 100644
  #define fopen(a, b) ci_fopen(a, b)
  #endif
 diff --git a/ctp2_code/ctp/c3.h b/ctp2_code/ctp/c3.h
-index 4a0096ffe..b071c6f36 100644
+index 4a0096ffe..ade15f30b 100644
 --- a/ctp2_code/ctp/c3.h
 +++ b/ctp2_code/ctp/c3.h
-@@ -123,7 +123,7 @@
+@@ -123,7 +123,11 @@
  #include "aui.h"
  #endif
  
 -#if defined(__linux__)
 +#if defined(__linux__) || defined(__APPLE__)
++#if defined(__APPLE__) && defined(__cplusplus)
++// libc++ calls std::fopen inside <fstream>, so read it before the macro below
++#include <fstream>
++#endif
  // try to handle Case insisentive stuff globaly here
  #include "cifm.h"
  #define fopen(a, b) ci_fopen(a, b)
 diff --git a/ctp2_code/ctp/civ3_main.cpp b/ctp2_code/ctp/civ3_main.cpp
-index efd2c05e8..3901c44a7 100644
+index f89efd8a1..aea798468 100644
 --- a/ctp2_code/ctp/civ3_main.cpp
 +++ b/ctp2_code/ctp/civ3_main.cpp
-@@ -179,6 +179,9 @@
+@@ -181,6 +181,9 @@
  #ifdef HAVE_UNISTD_H
  #include <unistd.h>
  #endif
@@ -38,7 +42,7 @@ index efd2c05e8..3901c44a7 100644
  #if defined(USE_SDL)
  #include <SDL2/SDL.h>
  #include <SDL2/SDL_mixer.h>
-@@ -311,6 +314,12 @@ namespace Os
+@@ -356,6 +359,12 @@ namespace Os
  		DWORD   filepathLength      = GetModuleFileName(NULL, filepath, MAX_PATH);
  
  		return std::basic_string<TCHAR>(filepath, filepathLength);
@@ -51,7 +55,7 @@ index efd2c05e8..3901c44a7 100644
  #elif defined(HAVE_UNISTD_H) && defined(LINUX)
  		char szLink[MAX_PATH] = { 0 };
  		char szTemp[MAX_PATH] = { 0 };
-@@ -400,6 +409,145 @@ std::basic_string<TCHAR> main_GetExeName()
+@@ -445,6 +454,145 @@ std::basic_string<TCHAR> main_GetExeName()
  	return Os::GetExeName();
  }
  
@@ -197,7 +201,7 @@ index efd2c05e8..3901c44a7 100644
  int ui_Initialize(void)
  {
  	AUI_ERRCODE auiErr = AUI_ERRCODE_OK;
-@@ -1921,6 +2069,11 @@ int WINAPI CivMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR szCmdLine,
+@@ -2073,6 +2221,11 @@ int WINAPI CivMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR szCmdLine,
  			SetCurrentDirectory(exepath);
  		}
  	}
@@ -302,10 +306,10 @@ index f8a3bf902..2127f07fe 100644
  #define fopen(a, b) ci_fopen(a, b)
  #endif
 diff --git a/ctp2_code/ctp/display.cpp b/ctp2_code/ctp/display.cpp
-index ac16fb844..ca9faa5d9 100644
+index 132543894..2cf97cc2b 100644
 --- a/ctp2_code/ctp/display.cpp
 +++ b/ctp2_code/ctp/display.cpp
-@@ -145,6 +145,14 @@ void display_EnumerateDisplayModes(void)
+@@ -147,6 +147,14 @@ void display_EnumerateDisplayModes(void)
          return;
      }
  
@@ -320,7 +324,7 @@ index ac16fb844..ca9faa5d9 100644
  	SDL_DisplayMode displayMode;
  	for (int i = 0; i < numberOfDisplayModes; i++) {
          const int rc = SDL_GetDisplayMode(PRIMARY_DISPLAY, i, &displayMode);
-@@ -152,6 +160,11 @@ void display_EnumerateDisplayModes(void)
+@@ -154,6 +162,11 @@ void display_EnumerateDisplayModes(void)
              c3errors_FatalDialog("CivApp", "Unable to get display-mode:\n%s\n", SDL_GetError());
              return;
          }
@@ -368,7 +372,7 @@ index 669f80be1..c4bf4b2a9 100644
  #endif
  
 diff --git a/ctp2_code/gfx/spritesys/Sprite.cpp b/ctp2_code/gfx/spritesys/Sprite.cpp
-index 8fcac1205..2c1d7fcaa 100644
+index 558c2292e..891bdf672 100644
 --- a/ctp2_code/gfx/spritesys/Sprite.cpp
 +++ b/ctp2_code/gfx/spritesys/Sprite.cpp
 @@ -32,6 +32,11 @@
@@ -406,10 +410,10 @@ index a39f2c0bd..ba6c3ab43 100644
  #endif
  
 diff --git a/ctp2_code/gfx/spritesys/spritefile.cpp b/ctp2_code/gfx/spritesys/spritefile.cpp
-index ec2be8fb9..310712fc5 100644
+index 97ba0d8de..18a03c2cf 100644
 --- a/ctp2_code/gfx/spritesys/spritefile.cpp
 +++ b/ctp2_code/gfx/spritesys/spritefile.cpp
-@@ -2186,8 +2186,10 @@ long SpriteFile::GetFilePos(void)
+@@ -2251,8 +2251,10 @@ long SpriteFile::GetFilePos(void)
  
  #ifdef WIN32
  	return static_cast<long>(m_filePos);
@@ -421,7 +425,7 @@ index ec2be8fb9..310712fc5 100644
  #endif
  }
  
-@@ -2198,10 +2200,12 @@ void SpriteFile::SetFilePos(long pos)
+@@ -2263,10 +2265,12 @@ void SpriteFile::SetFilePos(long pos)
  
  #ifdef WIN32
  	filePos = pos;
@@ -436,10 +440,10 @@ index ec2be8fb9..310712fc5 100644
  
  	err = c3files_fsetpos(m_file, &filePos);
 diff --git a/ctp2_code/gfx/tilesys/tileset.cpp b/ctp2_code/gfx/tilesys/tileset.cpp
-index 99d203a86..005970278 100644
+index 738f01b8a..e01ba4fb0 100644
 --- a/ctp2_code/gfx/tilesys/tileset.cpp
 +++ b/ctp2_code/gfx/tilesys/tileset.cpp
-@@ -821,7 +821,7 @@ void TileSet::QuickLoad(void)
+@@ -802,7 +802,7 @@ void TileSet::QuickLoad(void)
              fpos_t	pos;
  			if (c3files_fgetpos(file, &pos)) goto Error;
  
@@ -449,12 +453,12 @@ index 99d203a86..005970278 100644
  #else
  			fileSize = pos.__pos;
 diff --git a/ctp2_code/gs/fileio/CivPaths.cpp b/ctp2_code/gs/fileio/CivPaths.cpp
-index b3c66c268..6931ae5de 100644
+index a4874fa76..3ffad7f5a 100644
 --- a/ctp2_code/gs/fileio/CivPaths.cpp
 +++ b/ctp2_code/gs/fileio/CivPaths.cpp
-@@ -38,6 +38,11 @@
- #include "profileDB.h"        // g_theProfileDB
+@@ -39,6 +39,11 @@
  #include "LanguageRecord.h"
+ #include "TextEncoding.h"
  #include <clocale>
 +#if defined(__APPLE__)
 +#include <string>
@@ -464,7 +468,7 @@ index b3c66c268..6931ae5de 100644
  #if defined(__AUI_USE_SDL__)
  #include "SDL_locale.h"
  #endif
-@@ -533,6 +538,30 @@ MBCHAR *CivPaths::FindFile(C3DIR dir, const MBCHAR *filename, MBCHAR *path,
+@@ -571,6 +576,30 @@ MBCHAR *CivPaths::FindFile(C3DIR dir, const MBCHAR *filename, MBCHAR *path,
  		}
  	}
  
@@ -551,12 +555,12 @@ index dd67d6539..1aef07a1e 100644
  	$(LEX) -i -Pdbl -olex.dbl.c $<
  
 diff --git a/ctp2_code/gs/world/wldgen.cpp b/ctp2_code/gs/world/wldgen.cpp
-index 181239857..2174b97f5 100644
+index 5d5ea1a2e..6605dea4d 100644
 --- a/ctp2_code/gs/world/wldgen.cpp
 +++ b/ctp2_code/gs/world/wldgen.cpp
-@@ -88,6 +88,12 @@
- #endif
+@@ -89,6 +89,12 @@
  #include "C3Rand.h"
+ #include "ContinentsGen.h"
  #include "IMapGen.h"
 +#if defined(__APPLE__)
 +#include <algorithm>
@@ -567,7 +571,7 @@ index 181239857..2174b97f5 100644
  
  extern MapPoint g_mp_size;
  
-@@ -2574,6 +2580,18 @@ IMapGenerator *World::LoadMapPlugin(sint32 pass)
+@@ -3403,6 +3409,18 @@ IMapGenerator *World::LoadMapPlugin(sint32 pass)
  	char *p = strrchr(name_so, '.');
  	if(p) strcpy(p, ".so"); // Quickly change .dll to .so
  	//printf("DLL, open %s => %s\n", name, CI_FixName(name_so));
@@ -715,7 +719,7 @@ index f683e478c..f1e3c4847 100755
  #endif
  
 diff --git a/ctp2_code/ui/aui_common/aui_bitmapfont.cpp b/ctp2_code/ui/aui_common/aui_bitmapfont.cpp
-index 3980e1f39..bfb3af020 100644
+index 2b1e03a58..fd5965e48 100644
 --- a/ctp2_code/ui/aui_common/aui_bitmapfont.cpp
 +++ b/ctp2_code/ui/aui_common/aui_bitmapfont.cpp
 @@ -273,7 +273,7 @@ AUI_ERRCODE aui_BitmapFont::Load( void )
@@ -794,10 +798,10 @@ index 4114bf625..9178332e1 100644
  #else
      bool retval = true;
 diff --git a/ctp2_code/ui/aui_ctp2/c3imageformats.cpp b/ctp2_code/ui/aui_ctp2/c3imageformats.cpp
-index 5bf93b37c..7aa25bcb6 100644
+index 8ddb8d76b..0d231ee10 100644
 --- a/ctp2_code/ui/aui_ctp2/c3imageformats.cpp
 +++ b/ctp2_code/ui/aui_ctp2/c3imageformats.cpp
-@@ -56,7 +56,7 @@
+@@ -59,7 +59,7 @@
  #include "rimutils.h"
  #include "targautils.h"
  #include "tiffutils.h"
@@ -807,10 +811,10 @@ index 5bf93b37c..7aa25bcb6 100644
  #else
  #define CI_FixName(a) a
 diff --git a/ctp2_code/ui/aui_sdl/aui_sdlmovie.cpp b/ctp2_code/ui/aui_sdl/aui_sdlmovie.cpp
-index 973c597d7..58982977e 100644
+index 2a3b3fb45..95f5d7b86 100644
 --- a/ctp2_code/ui/aui_sdl/aui_sdlmovie.cpp
 +++ b/ctp2_code/ui/aui_sdl/aui_sdlmovie.cpp
-@@ -1752,7 +1752,9 @@ static int read_thread(void *arg)
+@@ -1759,7 +1759,9 @@ static int read_thread(void *arg)
  	}
  	is->ic = ic;
  
@@ -821,7 +825,7 @@ index 973c597d7..58982977e 100644
  	if (ic->pb)
  		ic->pb->eof_reached = 0;
 diff --git a/ctp2_code/ui/netshell/netshell_game.cpp b/ctp2_code/ui/netshell/netshell_game.cpp
-index 037bdcf85..39a24f417 100644
+index c6b63eeae..77cb8057a 100644
 --- a/ctp2_code/ui/netshell/netshell_game.cpp
 +++ b/ctp2_code/ui/netshell/netshell_game.cpp
 @@ -41,8 +41,8 @@ void LaunchGame( void )
@@ -844,7 +848,7 @@ index 037bdcf85..39a24f417 100644
  
  		g_network.SetLaunchFromNetFunc(FALSE);
  
-@@ -78,7 +78,7 @@ void LaunchGame( void )
+@@ -76,7 +76,7 @@ void LaunchGame( void )
  		g_civApp->PostStartGameAction();
  		break;
  
