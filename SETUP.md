@@ -81,21 +81,27 @@
 	rustup target add x86_64-apple-darwin
 ```
 
-22. Install the libraries
+22. Install .NET 8 SDK
+
+```
+	https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-osx-arm64.pkg
+```
+
+23. Install the libraries
 
 ```
 	cd libraries
 	./build_everything.sh
 ```
 
-23. Install Buildbot
+24. Install Buildbot
 
 ```
 	pip3 install 'buildbot[bundle]'
 	pip3 install 'buildbot[tls]'
 ```
 
-24. Get secret files from another box (or just use the username and app-specific password from gmail or whatnot and put them in text files)
+25. Get secret files from another box (or just use the username and app-specific password from gmail or whatnot and put them in text files)
 
 	`smtpUser` (username for sending email)
 
@@ -113,47 +119,47 @@
 	
 	`chmod 400 ~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/buildmaster/secrets/*`
 
-25. Run the upgrade tool on the buildmaster database. Not sure why we need to do this but whatever
+26. Run the upgrade tool on the buildmaster database. Not sure why we need to do this but whatever
 
 	`buildbot upgrade-master ~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/buildmaster`
 
-26. Start the buildbot buildmaster
+27. Start the buildbot buildmaster
 
 	in `~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/`
 
     `buildbot start buildmaster`
 
-27. Start the buildbot worker
+28. Start the buildbot worker
 
 	in `~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/`
 
 	`buildbot-worker start worker1`
 	
-28. Open up `~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/` and ensure `buildbotURL` is set to http://localhost:8010 (or whatever URL you want to hit, machine name if outside local machine)
+29. Open up `~/Documents/GitHub/MacSourcePorts/MSPBuildSystem/buildbot/` and ensure `buildbotURL` is set to http://localhost:8010 (or whatever URL you want to hit, machine name if outside local machine)
 
-29. Go to http://localhost:8010 in a browser (or whatever URL you want to hit, machine name if outside local machine)
+30. Go to http://localhost:8010 in a browser (or whatever URL you want to hit, machine name if outside local machine)
 
-30. Download GitHub CLI. Download the zip file, unzip then copy `bin` contents into `/usr/local/bin` and `share/man/man1` contents into `/usr/local/share/man/man1`
+31. Download GitHub CLI. Download the zip file, unzip then copy `bin` contents into `/usr/local/bin` and `share/man/man1` contents into `/usr/local/share/man/man1`
 
 	https://github.com/cli/cli/releases/latest
 
-31. Run this command and log in as you
+32. Run this command and log in as you
 
 ```
     gh auth login
 ```
 
-32. Either copy `publish_config.json` from another machine or copy `publish_config.json.example` to `publish_config.json` and fill in the values
+33. Either copy `publish_config.json` from another machine or copy `publish_config.json.example` to `publish_config.json` and fill in the values
 
-33. Clone website into location specified in "siteRepoPath" in `publish_config.json`
+34. Clone website into location specified in "siteRepoPath" in `publish_config.json`
 
-34. **If this is a LIVE build server (i.e., not a testing VM)** run the following
+35. **If this is a LIVE build server (i.e., not a testing VM)** run the following
 
 ```
     touch ~/.msp_publish_machine
 ```
 
-35. Set up the machine config, for the name of the server and the URL
+36. Set up the machine config, for the name of the server and the URL
 
 Run this:
 
