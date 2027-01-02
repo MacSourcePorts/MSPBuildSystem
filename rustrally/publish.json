@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "Rust Rally-*.dmg",
+        "sourcePortStub": "rustrally",
+        "buildType": 1
+    }
+]

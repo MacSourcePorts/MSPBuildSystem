@@ -1,0 +1,7 @@
+[
+    {
+        "filenameGlob": "OpenClonk-*.dmg",
+        "sourcePortStub": "openclonk",
+        "buildType": 1
+    }
+]

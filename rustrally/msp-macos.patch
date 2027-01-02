@@ -1,0 +1,150 @@
+diff --git a/src/desktop/setup.rs b/src/desktop/setup.rs
+index b70cf7c..569990b 100644
+--- a/src/desktop/setup.rs
++++ b/src/desktop/setup.rs
+@@ -426,7 +426,19 @@ impl Setup {
+                         if self.can_drop { "2.   Drop it on this window, or choose it." } else { "2.   Choose it below." };
+                     line(canvas, regular, 16.0, 252.0, WHITE, second);
+                 }
+-                line(canvas, regular, 13.0, 428.0, DIM, &format!("The files go into {}", self.folder.display()));
++                line(
++                    canvas,
++                    regular,
++                    13.0,
++                    if cfg!(target_os = "macos") { 406.0 } else { 428.0 },
++                    DIM,
++                    &format!("The files go into {}", self.folder.display()),
++                );
++                if cfg!(target_os = "macos") {
++                    // MSP: from Steam or an old installation, without the installer
++                    let text = "Or put the game files, such as those from Steam, in that folder and start again.";
++                    line(canvas, regular, 13.0, 428.0, DIM, text);
++                }
+                 let keys = match self.found {
+                     Some(_) => "Enter: use it      C: choose another      D: download page      Esc: quit",
+                     None => "Enter: choose the installer      D: download page      Esc: quit",
+diff --git a/src/game/config.rs b/src/game/config.rs
+index 2cc4419..f5d054e 100644
+--- a/src/game/config.rs
++++ b/src/game/config.rs
+@@ -7,7 +7,9 @@ use crate::computer::keys;
+ use crate::files::Reader;
+ use crate::race::laps::LapTime;
+ 
+-pub const FILE: &str = "dr.cfg";
++/// MSP: a name of its own on macOS. Open Death Rally can use the same folder, and its dr.cfg has another format.
++pub const FILE: &str = if cfg!(target_os = "macos") { "rustrally-dr.cfg" } else { ORIGINAL_FILE };
++pub const ORIGINAL_FILE: &str = "dr.cfg";
+ 
+ // What the player does in a race. Each has a key, and all but the horn a control of the gamepad.
+ pub const ACCELERATE: usize = 0;
+@@ -249,12 +251,25 @@ impl Configuration {
+         config.choose_com_port();
+         Some(config)
+     }
++
++    /// MSP: `false` for a dr.cfg of the DOS version or of Open Death Rally, which hide the numbers.
++    pub fn is_plausible(&self) -> bool {
++        let is_volume = |volume: i32| (0..=0x10000).contains(&volume);
++        is_volume(self.music_volume) && is_volume(self.effects_volume) && (0..=2).contains(&self.difficulty)
++    }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_file_with_hidden_numbers_is_not_plausible() {
++        assert!(Configuration::default().is_plausible());
++        let dos = [0x13, 7, 1, 0x20, 2, 0, 0, 0xDC, 0x24, 0x58, 0x0F, 9, 0x45, 0x20, 0x36, 0x1E, 0x90, 9, 0x9C, 0x54, 0x6D];
++        assert!(!Configuration::read(&dos).unwrap().is_plausible());
++    }
++
+     #[test]
+     fn a_short_file_keeps_the_default_values() {
+         let mut config = Configuration::default();
+diff --git a/src/main.rs b/src/main.rs
+index eb7d2d2..fa56a05 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -84,6 +84,12 @@ impl Options {
+         const ARCHIVE: &str = "ENGINE.BPA";
+         let has_data = |folder: &Path| archive::find_file(folder.join(ARCHIVE)).exists();
+         let player = player_folder();
++        // MSP: the files can also be in any folder in that of the player, such as the one from Steam.
++        let with_data = if cfg!(target_os = "macos") {
++            player.as_deref().and_then(|folder| folder_with(folder, &has_data, 4))
++        } else {
++            player.clone()
++        };
+         let program = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf));
+         let folder = match (&self.data, &self.installer) {
+             (Some(data), _) => Some(PathBuf::from(data)),
+@@ -91,7 +97,7 @@ impl Options {
+             (None, None) if has_data(Path::new(".")) => None,
+             (None, None) => {
+                 let chosen = chosen.map(Path::to_path_buf);
+-                [&program, &chosen, &player].into_iter().flatten().find(|folder| has_data(folder)).cloned()
++                [&program, &chosen, &with_data].into_iter().flatten().find(|folder| has_data(folder)).cloned()
+             }
+         };
+         if has_data(folder.as_deref().unwrap_or(Path::new("."))) && self.installer.is_none() {
+@@ -101,7 +107,7 @@ impl Options {
+             return Ok(Data::Ready(None));
+         }
+         let target = folder.or(player).ok_or("There is no folder for the files of the game: name one with -data=FOLDER.")?;
+-        let places = [Some(PathBuf::from(".")), program, home().map(|home| home.join("Downloads"))];
++        let places = [Some(PathBuf::from(".")), program, player_folder(), home().map(|home| home.join("Downloads"))];
+         let Some(installer) = &self.installer else {
+             let found = places.into_iter().flatten().find_map(|place| find_installer(&place));
+             return Ok(Data::Missing { folder: target, found });
+@@ -144,12 +150,23 @@ pub(crate) fn home() -> Option<PathBuf> {
+     variable(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+ }
+ 
++/// MSP: the folder itself or the first one in it, at most `depth` levels down, that has the files.
++fn folder_with(folder: &Path, has_data: &dyn Fn(&Path) -> bool, depth: usize) -> Option<PathBuf> {
++    if has_data(folder) {
++        return Some(folder.into());
++    }
++    let mut folders: Vec<PathBuf> =
++        folder.read_dir().ok()?.flatten().map(|entry| entry.path()).filter(|path| depth > 0 && path.is_dir()).collect();
++    folders.sort();
++    folders.iter().find_map(|folder| folder_with(folder, has_data, depth - 1))
++}
++
+ /// Where each system keeps the data of the programs of a player.
+ pub(crate) fn player_folder() -> Option<PathBuf> {
+     if cfg!(windows) {
+         variable("APPDATA").map(|folder| folder.join("Rust Rally"))
+     } else if cfg!(target_os = "macos") {
+-        home().map(|home| home.join("Library/Application Support/Rust Rally"))
++        home().map(|home| home.join("Library/Application Support/DeathRally"))
+     } else {
+         let data = variable("XDG_DATA_HOME").filter(|folder| folder.is_absolute());
+         data.or_else(|| home().map(|home| home.join(".local/share"))).map(|folder| folder.join("rustrally"))
+diff --git a/src/menus/main_menu.rs b/src/menus/main_menu.rs
+index 04e583a..4a7e2e6 100644
+--- a/src/menus/main_menu.rs
++++ b/src/menus/main_menu.rs
+@@ -8,7 +8,7 @@ use super::sounds::FULL_VOLUME;
+ use super::text::Font;
+ use crate::animations;
+ use crate::computer::Mode;
+-use crate::game::config::{Configuration, FILE};
++use crate::game::config::{Configuration, FILE, ORIGINAL_FILE};
+ use crate::random::Random;
+ use crate::texts::translate;
+ 
+@@ -141,8 +141,8 @@ impl Menus {
+     }
+ 
+     fn load_configuration(&mut self) {
+-        let file = self.computer.system.load_file(FILE);
+-        let config = file.and_then(|file| Configuration::read(&file));
++        let mut read = |name| self.computer.system.load_file(name).and_then(|file| Configuration::read(&file));
++        let config = read(FILE).or_else(|| read(ORIGINAL_FILE)).filter(Configuration::is_plausible);
+         self.config = config.unwrap_or_default();
+         if config.is_none() {
+             self.save_configuration();
